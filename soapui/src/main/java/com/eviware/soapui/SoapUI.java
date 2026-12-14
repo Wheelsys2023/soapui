@@ -79,6 +79,7 @@ import com.eviware.soapui.support.SoapUIException;
 import com.eviware.soapui.support.StringUtils;
 import com.eviware.soapui.support.Tools;
 import com.eviware.soapui.support.UISupport;
+import com.eviware.soapui.support.git.GitWorkspaceSupport;
 import com.eviware.soapui.support.action.SoapUIAction;
 import com.eviware.soapui.support.action.SoapUIActionRegistry;
 import com.eviware.soapui.support.action.swing.ActionList;
@@ -1158,6 +1159,11 @@ public class SoapUI {
                 return false;
             }
             Analytics.trackAction(SoapUIActions.EXIT_WITHOUT_SAVE);
+        }
+
+        // offer commit / push of SoapUI files that are in git repositories
+        if (!GitWorkspaceSupport.getInstance().onExit()) {
+            return false;
         }
 
         Analytics.trackSessionStop();

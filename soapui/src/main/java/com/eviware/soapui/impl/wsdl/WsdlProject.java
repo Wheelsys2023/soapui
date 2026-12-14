@@ -83,6 +83,7 @@ import com.eviware.soapui.support.SoapUIException;
 import com.eviware.soapui.support.StringUtils;
 import com.eviware.soapui.support.Tools;
 import com.eviware.soapui.support.UISupport;
+import com.eviware.soapui.support.git.GitWorkspaceSupport;
 import com.eviware.soapui.support.resolver.ResolveContext;
 import com.eviware.soapui.support.resolver.ResolveDialog;
 import com.eviware.soapui.support.scripting.SoapUIScriptEngine;
@@ -755,6 +756,7 @@ public class WsdlProject extends AbstractTestPropertyHolderWsdlModelItem<Project
 
         if (saveStatus == SaveStatus.SUCCESS) {
             path = projectFile.getAbsolutePath();
+            GitWorkspaceSupport.getInstance().fileSaved(projectFile);
         }
 
         return saveStatus;

@@ -40,6 +40,7 @@ import com.eviware.soapui.support.MessageSupport;
 import com.eviware.soapui.support.SoapUIException;
 import com.eviware.soapui.support.StringUtils;
 import com.eviware.soapui.support.UISupport;
+import com.eviware.soapui.support.git.GitWorkspaceSupport;
 import com.eviware.soapui.support.resolver.ResolveDialog;
 import com.eviware.soapui.support.types.StringToStringMap;
 import org.apache.logging.log4j.LogManager;
@@ -139,13 +140,12 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
     public void loadWorkspace(File file) throws XmlException, IOException {
         if (file.exists()) {
             log.info(messages.get("FailedToLoadWorkspaceFrom", file.getAbsolutePath()));
-            workspaceConfig = SoapuiWorkspaceDocumentConfig.Factory.parse(file);
-            if (workspaceConfig.getSoapuiWorkspace().getSettings() == null) {
-                workspaceConfig.getSoapuiWorkspace().addNewSettings();
+            parseWorkspaceFile(file);
+
+            // offer a git pull before the projects are loaded; re-read the workspace if anything was pulled
+            if (GitWorkspaceSupport.getInstance().offerPullOnLoad(getWorkspaceAndProjectFiles(file))) {
+                parseWorkspaceFile(file);
             }
-            setPath(file.getAbsolutePath());
-            settings = new XmlBeansSettingsImpl(this, SoapUI.getSettings(), workspaceConfig.getSoapuiWorkspace()
-                    .getSettings());
 
             boolean closeOnStartup = getSettings().getBoolean(UISettings.CLOSE_PROJECTS);
             List<WorkspaceProjectConfig> projects = workspaceConfig.getSoapuiWorkspace().getProjectList();
@@ -175,6 +175,36 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
             settings = new XmlBeansSettingsImpl(this, SoapUI.getSettings(), workspaceConfig.getSoapuiWorkspace()
                     .getSettings());
         }
+    }
+
+    private void parseWorkspaceFile(File file) throws XmlException, IOException {
+        workspaceConfig = SoapuiWorkspaceDocumentConfig.Factory.parse(file);
+        if (workspaceConfig.getSoapuiWorkspace().getSettings() == null) {
+            workspaceConfig.getSoapuiWorkspace().addNewSettings();
+        }
+        setPath(file.getAbsolutePath());
+        settings = new XmlBeansSettingsImpl(this, SoapUI.getSettings(), workspaceConfig.getSoapuiWorkspace()
+                .getSettings());
+    }
+
+    private List<File> getWorkspaceAndProjectFiles(File workspaceFile) {
+        List<File> files = new ArrayList<>();
+        files.add(workspaceFile);
+        for (WorkspaceProjectConfig wsc : workspaceConfig.getSoapuiWorkspace().getProjectList()) {
+            if (wsc.getType() == Type.REMOTE) {
+                continue;
+            }
+            try {
+                String str = PathUtils.denormalizePath(wsc.getStringValue());
+                str = PathUtils.adjustRelativePath(str, getProjectRoot(), this);
+                if (str != null && !str.contains("://")) {
+                    files.add(new File(str));
+                }
+            } catch (RuntimeException e) {
+                log.debug("Failed to resolve project path [" + wsc.getStringValue() + "]", e);
+            }
+        }
+        return files;
     }
 
     private void ensureProjectsCompatibility(List<Project> projects) {
@@ -321,6 +351,7 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
 
         File workspaceFile = new File(path);
         workspaceConfig.save(workspaceFile, new XmlOptions().setSavePrettyPrint());
+        GitWorkspaceSupport.getInstance().fileSaved(workspaceFile);
 
         log.info(messages.get("SavedWorkspace.Info", workspaceFile.getAbsolutePath())); //$NON-NLS-1$ //$NON-NLS-2$
     }
