@@ -7,8 +7,72 @@
 SoapUI is the world's leading testing tool for API testing. See the [SoapUI website](https://www.soapui.org/) to learn more.
 By downloading our software, you agree to our [license](https://www.soapui.org/developers-corner/soapui-license.html) and [privacy policy](https://smartbear.com/privacy/).
 
+## About this fork
+
+This is the Wheelsys fork of SoapUI Open Source ([Wheelsys2023/soapui](https://github.com/Wheelsys2023/soapui)), based on the upstream `next` branch (version **5.10.2-SNAPSHOT**). It adds the features below on top of upstream SoapUI.
+
+### Changes compared to upstream SoapUI
+
+**Navigator search**
+
+* A search field next to the toolbar of the workspace navigator filters the tree by name (case-insensitive, matches anywhere in the name).
+* When a Project matches, all of its content is shown. The same applies to any other matching node, for example a TestSuite shows all of its TestCases.
+* When a node deeper in the tree matches, it is shown together with its parents, and the tree is expanded down to it.
+* Keyboard: **Esc** clears the search; **Enter** or **↓** moves the focus to the tree.
+* Clearing the search restores the expanded nodes and the selection from before the search. Expand/collapse changes made while searching are not saved as the navigator's persistent state.
+
+**Git integration for workspaces**
+
+If the workspace file or any of its project files is inside a git repository, SoapUI offers git actions at three points:
+
+1. **Loading a workspace:** asks whether to pull the latest changes (`git pull --ff-only`) before the projects are loaded. Merge commits are never created; if the pull fails, the git output is shown and loading continues.
+2. **After saving:** if the saved SoapUI files have uncommitted changes, asks for a commit message and offers **Commit**, **Commit & Push** or **Not now**. Several saves in a row (for example *Save All*) give one question per repository. *Don't ask again after saving in this session* turns the question off until SoapUI is restarted, which is useful with auto-save.
+3. **Exiting SoapUI:** if there are still uncommitted changes, offers **Commit**, **Commit & Push**, **Exit without committing** or **Cancel** (which returns to SoapUI). If everything is committed but there are local commits that have not been pushed, offers **Push**.
+
+Notes:
+
+* Only the SoapUI files (the workspace file and the project files or composite project folders) are added and committed. Other files in the repository are never touched.
+* The `git` command line is used, so your normal credentials (for example Git Credential Manager) work for pull and push. `git` must be on the `PATH`; without it the integration is silently disabled.
+* The integration is off for command-line runners (testrunner, mockservicerunner, etc.).
+* To turn it off, start SoapUI with `-Dsoapui.git.disabled=true` (for example by adding it to `JAVA_OPTS` in `bin/soapui.bat` / `bin/soapui.sh`).
+
+**Security fix from 5.10.1**
+
+* The CVE-2026-114938 remediation from the official 5.10.1 release (`-XX:-UseBASE64Intrinsics` in all launch scripts and the installer configuration) is included. Upstream `next` did not have it.
+
+### Building the distribution packages
+
+Prerequisites: a JDK 11 or later (the fork is built and tested with JDK 11), Maven 3.6.3 or later, and Git.
+
+Build the archives from the root folder:
+
+```
+mvn -P assembly -pl soapui-installer -am clean install -DskipTests
+```
+
+The packages are created in `soapui-installer/target/assemblies`:
+
+| File | Platform |
+|---|---|
+| `SoapUI-<version>-windows-bin.zip` | Windows |
+| `SoapUI-<version>-linux-bin.tar.gz` | Linux |
+| `SoapUI-<version>-mac-x64-bin.zip` | macOS (Intel) |
+| `SoapUI-<version>-mac-arm64-bin.zip` | macOS (Apple Silicon) |
+
+The install4j installers (`-P installer`) are not built, because they need an install4j license.
+
+### Installing and running a package
+
+1. Install Java 11 or later and set `JAVA_HOME` to it. The packages do not include a JRE; JavaFX is included in `lib`.
+2. Install Git and make sure `git` is on the `PATH` (needed only for the git integration).
+3. Extract the archive and run `bin\soapui.bat` (Windows) or `bin/soapui.sh` (Linux/macOS).
+
 ## Table of content
 
+* [About this fork](#about-this-fork)
+  * [Changes compared to upstream SoapUI](#changes-compared-to-upstream-soapui)
+  * [Building the distribution packages](#building-the-distribution-packages)
+  * [Installing and running a package](#installing-and-running-a-package)
 * [Structure and submodules](#structure-and-submodules)
 * [Build and run](#build-and-run)
   * [Prerequisites](#prerequisites)
