@@ -59,19 +59,48 @@ The packages are created in `soapui-installer/target/assemblies`:
 | `SoapUI-<version>-mac-x64-bin.zip` | macOS (Intel) |
 | `SoapUI-<version>-mac-arm64-bin.zip` | macOS (Apple Silicon) |
 
-The install4j installers (`-P installer`) are not built, because they need an install4j license.
+The install4j installers (`-P installer`) are not built, because they need an install4j license. Use the Inno Setup installer below for Windows instead.
+
+### Building the Windows installer
+
+The Windows installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) (free) from the Windows archive above. It needs Inno Setup 6 or later (`scoop install inno-setup`, or the installer from the Inno Setup website) and the .NET Framework 4 C# compiler, which is part of Windows.
+
+1. Build the archives: `mvn -P assembly -pl soapui-installer -am install -DskipTests`
+2. Build the installer from the root folder:
+
+```
+powershell -ExecutionPolicy Bypass -File soapui-installer\src\innosetup\build-windows-installer.ps1
+```
+
+The installer is created as `soapui-installer\target\innosetup\SoapUI-<version>-windows-setup.exe`. The files are in [soapui-installer/src/innosetup](soapui-installer/src/innosetup):
+
+* `SoapUI.iss` - the Inno Setup script.
+* `SoapUILauncher.cs` - a small `SoapUI.exe` launcher that starts `bin\soapui.bat` without a console window, and shows a message if Java cannot be found.
+* `build-windows-installer.ps1` - extracts the Windows archive, compiles the launcher and runs the Inno Setup compiler.
+
+The installer:
+
+* installs SoapUI in `C:\Program Files\SmartBear\SoapUI-<version>`, or for the current user only if you choose that (no administrator rights needed);
+* creates a **Start Menu** shortcut and, optionally, a **desktop** shortcut, both starting `bin\SoapUI.exe`;
+* warns if Java is not found;
+* adds an uninstaller to *Apps & features* that removes the files and the shortcuts.
 
 ### Installing and running a package
 
-1. Install Java 11 or later and set `JAVA_HOME` to it. The packages do not include a JRE; JavaFX is included in `lib`.
+1. Install Java 11 or later and set `JAVA_HOME` to it. The packages and the installer do not include a JRE; JavaFX is included in `lib`.
 2. Install Git and make sure `git` is on the `PATH` (needed only for the git integration).
-3. Extract the archive and run `bin\soapui.bat` (Windows) or `bin/soapui.sh` (Linux/macOS).
+3. Windows: run `SoapUI-<version>-windows-setup.exe` and start SoapUI from the Start Menu, or extract the archive and run `bin\soapui.bat`. Linux/macOS: extract the archive and run `bin/soapui.sh`.
+
+On Windows, `bin\soapui.bat` starts SoapUI with `javaw`, so no console window stays open. To see the log output in a console (for troubleshooting), run it from a command prompt after `set SOAPUI_CONSOLE=1`. The logs are also written to `%USERPROFILE%\.soapuios\logs`.
+
+Always take the files from the built packages: the files in `soapui-installer/src/dist` contain Maven placeholders (such as the jar name) that are only filled in by the build.
 
 ## Table of content
 
 * [About this fork](#about-this-fork)
   * [Changes compared to upstream SoapUI](#changes-compared-to-upstream-soapui)
   * [Building the distribution packages](#building-the-distribution-packages)
+  * [Building the Windows installer](#building-the-windows-installer)
   * [Installing and running a package](#installing-and-running-a-package)
 * [Structure and submodules](#structure-and-submodules)
 * [Build and run](#build-and-run)

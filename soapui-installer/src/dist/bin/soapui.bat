@@ -3,10 +3,12 @@
 set SOAPUI_HOME=%~dp0
 
 set JAVA=%JAVA_HOME%\bin\java
+set JAVAW=%JAVA_HOME%\bin\javaw
 
 if not "%JAVA_HOME%" == "" goto SET_CLASSPATH
 
 set JAVA=java
+set JAVAW=javaw
 
 echo JAVA_HOME is not set, unexpected results may occur.
 echo Set JAVA_HOME to the directory of your local JDK to avoid this message.
@@ -45,5 +47,14 @@ rem    set JAVA_OPTS=%JAVA_OPTS% -Dsoapui.browser.disabled="true"
 
 rem ********* run soapui ***********
 
+rem set SOAPUI_CONSOLE=1 to run SoapUI in this console window (shows the log output)
+if "%SOAPUI_CONSOLE%" == "1" goto RUN_IN_CONSOLE
+
+rem start SoapUI with javaw (no console window) and close this window
+start "SoapUI" "%JAVAW%" %JAVA_OPTS% -cp "%CLASSPATH%" com.eviware.soapui.SoapUI %*
+cd /d %OLDDIR%
+goto :EOF
+
+:RUN_IN_CONSOLE
 "%JAVA%" %JAVA_OPTS% -cp "%CLASSPATH%" com.eviware.soapui.SoapUI %*
 cd /d %OLDDIR%
