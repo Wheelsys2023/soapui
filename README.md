@@ -75,19 +75,19 @@ powershell -ExecutionPolicy Bypass -File soapui-installer\src\innosetup\build-wi
 The installer is created as `soapui-installer\target\innosetup\SoapUI-<version>-windows-setup.exe`. The files are in [soapui-installer/src/innosetup](soapui-installer/src/innosetup):
 
 * `SoapUI.iss` - the Inno Setup script.
-* `SoapUILauncher.cs` - a small `SoapUI.exe` launcher that starts `bin\soapui.bat` without a console window, and shows a message if Java cannot be found.
+* `SoapUILauncher.cs` - a small `SoapUI.exe` launcher that starts `bin\soapui.bat` without a console window. It looks for Java 11 or later (`JAVA_HOME`, the `PATH` and the usual install folders such as `C:\Program Files\Eclipse Adoptium`) and passes it to `soapui.bat`, so an older Java in `JAVA_HOME` does not stop SoapUI from starting. It shows a message if no suitable Java is found.
 * `build-windows-installer.ps1` - extracts the Windows archive, compiles the launcher and runs the Inno Setup compiler.
 
 The installer:
 
 * installs SoapUI in `C:\Program Files\SmartBear\SoapUI-<version>`, or for the current user only if you choose that (no administrator rights needed);
 * creates a **Start Menu** shortcut and, optionally, a **desktop** shortcut, both starting `bin\SoapUI.exe`;
-* warns if Java is not found;
+* checks for Java 11 or later and, if there is none, offers to **download and install Java 17** ([Eclipse Temurin](https://adoptium.net) JRE, the latest 17.x MSI, about 30 MB). This option is ticked by default when Java is missing. Java is installed for all users, so Windows asks for administrator rights if SoapUI itself is installed for the current user only. `JAVA_HOME` is set to the new Java only if it was not set before. Java is a separate program: uninstalling SoapUI does not remove it;
 * adds an uninstaller to *Apps & features* that removes the files and the shortcuts.
 
 ### Installing and running a package
 
-1. Install Java 11 or later and set `JAVA_HOME` to it. The packages and the installer do not include a JRE; JavaFX is included in `lib`.
+1. Install Java 11 or later and set `JAVA_HOME` to it. The Windows installer can do this for you (see above); the archives do not include a JRE. JavaFX is included in `lib`.
 2. Install Git and make sure `git` is on the `PATH` (needed only for the git integration).
 3. Windows: run `SoapUI-<version>-windows-setup.exe` and start SoapUI from the Start Menu, or extract the archive and run `bin\soapui.bat`. Linux/macOS: extract the archive and run `bin/soapui.sh`.
 

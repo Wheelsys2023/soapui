@@ -12,6 +12,10 @@
 #endif
 
 #define AppName "SoapUI"
+; Java installed when no Java 11 or later is found: latest Eclipse Temurin 17 JRE (MSI)
+#define JavaUrl "https://api.adoptium.net/v3/installer/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk"
+#define JavaMsi "temurin-17-jre-x64.msi"
+#define MinJavaVersion 11
 
 [Setup]
 AppId={{09015EAD-95D6-480F-9736-BE78C1063694}
@@ -41,6 +45,7 @@ WizardStyle=modern
 CloseApplications=yes
 
 [Tasks]
+Name: "installjava"; Description: "Download and install Java 17 (Eclipse Temurin JRE, about 30 MB) - required by SoapUI"; GroupDescription: "Java (no Java {#MinJavaVersion} or later was found):"; Check: not IsJavaInstalled
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
@@ -52,26 +57,168 @@ Name: "{autoprograms}\{#AppName} {#AppVersion}"; Filename: "{app}\bin\SoapUI.exe
 Name: "{autodesktop}\{#AppName} {#AppVersion}"; Filename: "{app}\bin\SoapUI.exe"; WorkingDir: "{app}\bin"; Comment: "SoapUI API testing tool"; Tasks: desktopicon
 
 [Run]
+; Java MSI (per-machine) - "runas" asks for administrator rights when SoapUI is installed for the current user only
+Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\{#JavaMsi}"" /passive /norestart ADDLOCAL={code:GetJavaFeatures}"; StatusMsg: "Installing Java 17 (Eclipse Temurin JRE)..."; Verb: "runas"; Flags: shellexec waituntilterminated; Tasks: installjava; Check: IsJavaDownloaded
 Filename: "{app}\bin\SoapUI.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: files; Name: "{app}\bin\*.log"
 
 [Code]
-function JavaFound(): Boolean;
 var
-  JavaHome: String;
+  DownloadPage: TDownloadWizardPage;
+  JavaChecked: Boolean;
+  JavaInstalled: Boolean;
+
+{ major version from the "release" file of a Java installation: 8 for 1.8.0_302, 11 for 11.0.12, 0 if unknown }
+function GetJavaMajorVersion(JavaHome: String): Integer;
+var
+  Lines: TArrayOfString;
+  I, P: Integer;
+  Version: String;
 begin
-  JavaHome := GetEnv('JAVA_HOME');
-  Result := (JavaHome <> '') and FileExists(AddBackslash(JavaHome) + 'bin\javaw.exe');
-  if not Result then
-    Result := FileSearch('javaw.exe', GetEnv('PATH')) <> '';
+  Result := 0;
+  if (JavaHome = '') or not FileExists(AddBackslash(JavaHome) + 'bin\javaw.exe') then
+    Exit;
+  if not LoadStringsFromFile(AddBackslash(JavaHome) + 'release', Lines) then
+    Exit;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    if Pos('JAVA_VERSION=', Lines[I]) = 1 then
+    begin
+      Version := Copy(Lines[I], Length('JAVA_VERSION=') + 1, MaxInt);
+      StringChangeEx(Version, '"', '', True);
+      if Pos('1.', Version) = 1 then
+        Version := Copy(Version, 3, MaxInt);
+      P := Pos('.', Version);
+      if P > 0 then
+        Version := Copy(Version, 1, P - 1);
+      P := Pos('_', Version);
+      if P > 0 then
+        Version := Copy(Version, 1, P - 1);
+      Result := StrToIntDef(Version, 0);
+      Exit;
+    end;
+  end;
 end;
 
-procedure CurPageChanged(CurPageID: Integer);
+function IsSuitableJava(JavaHome: String): Boolean;
 begin
-  if (CurPageID = wpReady) and not JavaFound() then
-    MsgBox('Java was not found (JAVA_HOME is not set and javaw.exe is not on the PATH).' + #13#10 + #13#10 +
-      'SoapUI needs Java 11 or later. You can continue the installation, but install Java and set ' +
-      'JAVA_HOME before starting SoapUI.', mbInformation, MB_OK);
+  Result := GetJavaMajorVersion(RemoveQuotes(JavaHome)) >= {#MinJavaVersion};
+  if Result then
+    Log('Found Java {#MinJavaVersion}+ in ' + JavaHome);
+end;
+
+{ checks the sub folders of e.g. C:\Program Files\Eclipse Adoptium }
+function FindJavaIn(BaseDir: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if FindFirst(AddBackslash(BaseDir) + '*', FindRec) then
+  try
+    repeat
+      if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        if IsSuitableJava(AddBackslash(BaseDir) + FindRec.Name) then
+        begin
+          Result := True;
+          Exit;
+        end;
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+function FindJavaOnPath(): Boolean;
+var
+  Path, Dir: String;
+  P: Integer;
+begin
+  Result := False;
+  Path := GetEnv('PATH') + ';';
+  while Path <> '' do
+  begin
+    P := Pos(';', Path);
+    Dir := RemoveQuotes(Trim(Copy(Path, 1, P - 1)));
+    Delete(Path, 1, P);
+    if (Dir <> '') and FileExists(AddBackslash(Dir) + 'javaw.exe') then
+      if IsSuitableJava(ExtractFileDir(RemoveBackslashUnlessRoot(Dir))) then
+      begin
+        Result := True;
+        Exit;
+      end;
+  end;
+end;
+
+function FindJavaInProgramFiles(Root: String): Boolean;
+begin
+  Result := FindJavaIn(Root + '\Eclipse Adoptium') or FindJavaIn(Root + '\Microsoft') or
+    FindJavaIn(Root + '\Java') or FindJavaIn(Root + '\Zulu') or FindJavaIn(Root + '\BellSoft') or
+    FindJavaIn(Root + '\Amazon Corretto') or FindJavaIn(Root + '\OpenJDK');
+end;
+
+{ Java 11 or later in JAVA_HOME, on the PATH or in the usual install folders (the SoapUI launcher looks in the same places) }
+function IsJavaInstalled(): Boolean;
+begin
+  if not JavaChecked then
+  begin
+    JavaInstalled := IsSuitableJava(GetEnv('JAVA_HOME')) or FindJavaOnPath() or
+      FindJavaInProgramFiles(ExpandConstant('{commonpf64}'));
+    JavaChecked := True;
+    if not JavaInstalled then
+      Log('No Java {#MinJavaVersion}+ found');
+  end;
+  Result := JavaInstalled;
+end;
+
+function IsJavaDownloaded(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{tmp}\{#JavaMsi}'));
+end;
+
+{ set JAVA_HOME only when it is not set yet - an existing JAVA_HOME may be used by other applications }
+function GetJavaFeatures(Param: String): String;
+begin
+  if GetEnv('JAVA_HOME') = '' then
+    Result := 'FeatureMain,FeatureEnvironment,FeatureJavaHome'
+  else
+    Result := 'FeatureMain';
+end;
+
+procedure InitializeWizard;
+begin
+  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), nil);
+  DownloadPage.ShowBaseNameInsteadOfUrl := True;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID <> wpReady then
+    Exit;
+
+  if WizardIsTaskSelected('installjava') then
+  begin
+    DownloadPage.Clear;
+    DownloadPage.Add('{#JavaUrl}', '{#JavaMsi}', '');
+    DownloadPage.Show;
+    try
+      try
+        DownloadPage.Download;
+      except
+        if DownloadPage.AbortedByUser then
+          Log('Java download aborted by user.')
+        else
+          SuppressibleMsgBox('Java could not be downloaded: ' + AddPeriod(GetExceptionMessage) + #13#10 + #13#10 +
+            'SoapUI will be installed without Java. Install Java {#MinJavaVersion} or later before starting SoapUI.',
+            mbError, MB_OK, IDOK);
+      end;
+    finally
+      DownloadPage.Hide;
+    end;
+  end
+  else if not IsJavaInstalled() then
+    SuppressibleMsgBox('No Java {#MinJavaVersion} or later was found. SoapUI will be installed, but it needs Java ' +
+      '{#MinJavaVersion} or later to start.', mbInformation, MB_OK, IDOK);
 end;

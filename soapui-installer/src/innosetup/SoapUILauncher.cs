@@ -18,6 +18,7 @@
 // Built by build-windows-installer.ps1 with the .NET Framework C# compiler (csc /target:winexe).
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -37,11 +38,12 @@ internal static class SoapUILauncher
             return 1;
         }
 
-        if (FindJava() == null)
+        string javaHome = FindJavaHome();
+        if (javaHome == null)
         {
-            ShowError("SoapUI needs Java 11 or later.\n\n" +
-                      "Install a JDK or JRE and set the JAVA_HOME environment variable to it " +
-                      "(or add its bin folder to the PATH), then start SoapUI again.");
+            ShowError("SoapUI needs Java " + MinJavaVersion + " or later, but it was not found.\n\n" +
+                      "Install Java (for example Eclipse Temurin 17 from https://adoptium.net) and start SoapUI again. " +
+                      "Running the SoapUI setup again offers to install it for you.");
             return 1;
         }
 
@@ -57,6 +59,8 @@ internal static class SoapUILauncher
         startInfo.UseShellExecute = false;
         startInfo.CreateNoWindow = true;
         startInfo.WindowStyle = ProcessWindowStyle.Hidden;
+        // soapui.bat uses JAVA_HOME - point it to the Java that was found
+        startInfo.EnvironmentVariables["JAVA_HOME"] = javaHome;
 
         try
         {
@@ -70,31 +74,28 @@ internal static class SoapUILauncher
         return 0;
     }
 
-    private static string FindJava()
+    private const int MinJavaVersion = 11;
+
+    /// <summary>
+    /// Finds a Java 11 or later installation: JAVA_HOME (also the value in the registry, which is newer than the
+    /// environment of this process right after Java was installed), the PATH, and the usual install folders.
+    /// </summary>
+    private static string FindJavaHome()
     {
-        string javaHome = Environment.GetEnvironmentVariable("JAVA_HOME");
-        if (!string.IsNullOrEmpty(javaHome))
-        {
-            string javaw = Path.Combine(Path.Combine(javaHome.Trim('"'), "bin"), "javaw.exe");
-            if (File.Exists(javaw))
-            {
-                return javaw;
-            }
-        }
+        List<string> candidates = new List<string>();
+        candidates.Add(Environment.GetEnvironmentVariable("JAVA_HOME"));
+        candidates.Add(Environment.GetEnvironmentVariable("JAVA_HOME", EnvironmentVariableTarget.User));
+        candidates.Add(Environment.GetEnvironmentVariable("JAVA_HOME", EnvironmentVariableTarget.Machine));
 
         string path = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (string dir in path.Split(';'))
         {
-            if (dir.Trim().Length == 0)
-            {
-                continue;
-            }
             try
             {
-                string javaw = Path.Combine(dir.Trim().Trim('"'), "javaw.exe");
-                if (File.Exists(javaw))
+                string trimmed = dir.Trim().Trim('"');
+                if (trimmed.Length > 0 && File.Exists(Path.Combine(trimmed, "javaw.exe")))
                 {
-                    return javaw;
+                    candidates.Add(Path.GetDirectoryName(trimmed.TrimEnd('\\')));
                 }
             }
             catch (ArgumentException)
@@ -102,7 +103,74 @@ internal static class SoapUILauncher
                 // invalid characters in a PATH entry
             }
         }
+
+        string programFiles = Environment.GetEnvironmentVariable("ProgramW6432");
+        if (string.IsNullOrEmpty(programFiles))
+        {
+            programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        }
+        foreach (string vendor in new string[] { "Eclipse Adoptium", "Microsoft", "Java", "Zulu", "BellSoft", "Amazon Corretto", "OpenJDK" })
+        {
+            string vendorDir = Path.Combine(programFiles, vendor);
+            if (Directory.Exists(vendorDir))
+            {
+                string[] dirs = Directory.GetDirectories(vendorDir);
+                Array.Sort(dirs);
+                Array.Reverse(dirs); // newest version first
+                candidates.AddRange(dirs);
+            }
+        }
+
+        foreach (string candidate in candidates)
+        {
+            if (string.IsNullOrEmpty(candidate))
+            {
+                continue;
+            }
+            string home = candidate.Trim().Trim('"');
+            try
+            {
+                if (File.Exists(Path.Combine(Path.Combine(home, "bin"), "javaw.exe")) && GetJavaMajorVersion(home) >= MinJavaVersion)
+                {
+                    return home;
+                }
+            }
+            catch (ArgumentException)
+            {
+                // invalid path
+            }
+        }
         return null;
+    }
+
+    /// <summary>major version from the "release" file: 8 for 1.8.0_302, 17 for 17.0.9, 0 if unknown</summary>
+    private static int GetJavaMajorVersion(string javaHome)
+    {
+        string release = Path.Combine(javaHome, "release");
+        if (!File.Exists(release))
+        {
+            return 0;
+        }
+        foreach (string line in File.ReadAllLines(release))
+        {
+            if (!line.StartsWith("JAVA_VERSION="))
+            {
+                continue;
+            }
+            string version = line.Substring("JAVA_VERSION=".Length).Trim().Trim('"');
+            if (version.StartsWith("1."))
+            {
+                version = version.Substring(2);
+            }
+            int end = version.IndexOfAny(new char[] { '.', '_', '-', '+' });
+            if (end > 0)
+            {
+                version = version.Substring(0, end);
+            }
+            int major;
+            return int.TryParse(version, out major) ? major : 0;
+        }
+        return 0;
     }
 
     private static void ShowError(string message)
