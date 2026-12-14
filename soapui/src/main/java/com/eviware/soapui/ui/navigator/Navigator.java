@@ -36,14 +36,20 @@ import javax.swing.BorderFactory;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
+import javax.swing.JTextField;
 import javax.swing.JToggleButton;
 import javax.swing.JTree;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import javax.swing.ToolTipManager;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.event.PopupMenuEvent;
 import javax.swing.event.PopupMenuListener;
 import javax.swing.event.TreeSelectionEvent;
+import javax.swing.event.TreeModelEvent;
+import javax.swing.event.TreeModelListener;
 import javax.swing.event.TreeSelectionListener;
 import javax.swing.tree.TreeModel;
 import javax.swing.tree.TreePath;
@@ -74,6 +80,11 @@ public class Navigator extends JPanel {
     private SoapUITreeModel treeModel;
     private Set<NavigatorListener> listeners = new HashSet<>();
     private NavigatorNodesExpandStateEngine navigatorNodesExpandStateEngine;
+    private JTextField searchField;
+    private Timer filterTimer;
+    private List<TreePath> expandedPathsBeforeFilter;
+    private TreePath[] selectionBeforeFilter;
+    private boolean expandMatchesPending;
 
 
     public Navigator(Workspace workspace) {
@@ -102,7 +113,8 @@ public class Navigator extends JPanel {
         JScrollPane sp = new JScrollPane(mainTree);
         sp.setBorder(BorderFactory.createEmptyBorder());
         add(sp, BorderLayout.CENTER);
-        add(buildToolbar(), BorderLayout.NORTH);
+        add(buildNorthPanel(), BorderLayout.NORTH);
+        treeModel.addTreeModelListener(new FilterTreeModelListener());
         setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 0));
     }
 
@@ -116,6 +128,201 @@ public class Navigator extends JPanel {
         toolbar.addGlue();
 
         return toolbar;
+    }
+
+    private Component buildNorthPanel() {
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.add(buildToolbar(), BorderLayout.WEST);
+        panel.add(buildSearchField(), BorderLayout.CENTER);
+        return panel;
+    }
+
+    private Component buildSearchField() {
+        searchField = new JTextField();
+        searchField.setName("navigatorSearchField");
+        searchField.setToolTipText("Filter the navigator by name - a matching Project shows all of its content (Esc clears)");
+        searchField.putClientProperty("JTextField.placeholderText", "Search...");
+
+        filterTimer = new Timer(250, new AbstractAction() {
+            public void actionPerformed(ActionEvent e) {
+                applyFilter(searchField.getText());
+            }
+        });
+        filterTimer.setRepeats(false);
+
+        searchField.getDocument().addDocumentListener(new DocumentListener() {
+            public void insertUpdate(DocumentEvent e) {
+                filterTimer.restart();
+            }
+
+            public void removeUpdate(DocumentEvent e) {
+                filterTimer.restart();
+            }
+
+            public void changedUpdate(DocumentEvent e) {
+                filterTimer.restart();
+            }
+        });
+
+        searchField.addKeyListener(new KeyAdapter() {
+            public void keyPressed(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.VK_ESCAPE) {
+                    clearFilter();
+                    e.consume();
+                } else if (e.getKeyCode() == KeyEvent.VK_ENTER || e.getKeyCode() == KeyEvent.VK_DOWN) {
+                    filterTimer.stop();
+                    applyFilter(searchField.getText());
+                    if (mainTree.getSelectionCount() == 0 && mainTree.getRowCount() > 1) {
+                        mainTree.setSelectionRow(1);
+                    }
+                    mainTree.requestFocusInWindow();
+                    e.consume();
+                }
+            }
+        });
+
+        return searchField;
+    }
+
+    /**
+     * Clears the navigator search filter and restores the tree state from before the search
+     */
+    public void clearFilter() {
+        if (searchField.getText().length() > 0) {
+            searchField.setText("");
+        }
+        filterTimer.stop();
+        applyFilter(null);
+    }
+
+    public String getFilterText() {
+        return treeModel.getFilterText();
+    }
+
+    private void applyFilter(String text) {
+        boolean wasFiltered = treeModel.isFiltered();
+        boolean willBeFiltered = text != null && !text.trim().isEmpty();
+
+        if (!wasFiltered && willBeFiltered) {
+            // remember the unfiltered state so that it can be restored when the filter is cleared
+            expandedPathsBeforeFilter = new ArrayList<>();
+            Enumeration<TreePath> expanded = mainTree.getExpandedDescendants(new TreePath(treeModel.getRoot()));
+            while (expanded != null && expanded.hasMoreElements()) {
+                expandedPathsBeforeFilter.add(expanded.nextElement());
+            }
+            selectionBeforeFilter = mainTree.getSelectionPaths();
+            navigatorNodesExpandStateEngine.setSuspended(true);
+        }
+
+        TreePath[] selection = mainTree.getSelectionPaths();
+        treeModel.setFilterText(text);
+
+        if (treeModel.isFiltered()) {
+            expandMatches();
+            restoreSelection(selection);
+        } else if (wasFiltered) {
+            if (expandedPathsBeforeFilter != null) {
+                for (TreePath path : expandedPathsBeforeFilter) {
+                    if (isPathInModel(path)) {
+                        mainTree.expandPath(path);
+                    }
+                }
+            }
+            // keep what the user selected while searching, otherwise go back to the original selection
+            restoreSelection(selection != null && selection.length > 0 ? selection : selectionBeforeFilter);
+            TreePath lead = mainTree.getSelectionPath();
+            if (lead != null) {
+                mainTree.scrollPathToVisible(lead);
+            }
+            expandedPathsBeforeFilter = null;
+            selectionBeforeFilter = null;
+            navigatorNodesExpandStateEngine.setSuspended(false);
+        }
+    }
+
+    private void restoreSelection(TreePath[] paths) {
+        if (paths == null) {
+            return;
+        }
+        List<TreePath> valid = new ArrayList<>();
+        for (TreePath path : paths) {
+            if (isPathInModel(path)) {
+                valid.add(path);
+            }
+        }
+        if (!valid.isEmpty()) {
+            mainTree.setSelectionPaths(valid.toArray(new TreePath[valid.size()]));
+        }
+    }
+
+    /**
+     * @return true if all nodes of the path are currently part of the (possibly filtered) tree
+     */
+    private boolean isPathInModel(TreePath path) {
+        if (path == null) {
+            return false;
+        }
+        Object[] nodes = path.getPath();
+        if (nodes.length == 0 || nodes[0] != treeModel.getRoot()) {
+            return false;
+        }
+        for (int i = 1; i < nodes.length; i++) {
+            if (treeModel.getIndexOfChild(nodes[i - 1], nodes[i]) == -1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * expands the tree so that every matching node is visible, together with the direct content of the
+     * matching nodes. Deeper content of a match stays collapsed but is available in the tree.
+     */
+    private void expandMatches() {
+        if (!treeModel.isFiltered()) {
+            return;
+        }
+        Object root = treeModel.getRoot();
+        TreePath rootPath = new TreePath(root);
+        mainTree.expandPath(rootPath);
+        expandMatches(root, rootPath);
+    }
+
+    private void expandMatches(Object node, TreePath path) {
+        int count = treeModel.getChildCount(node);
+        for (int i = 0; i < count; i++) {
+            Object child = treeModel.getChild(node, i);
+            TreePath childPath = path.pathByAddingChild(child);
+            mainTree.expandPath(childPath);
+            if (!treeModel.isFilterMatch((SoapUITreeNode) child)) {
+                // visible only because something below it matches
+                expandMatches(child, childPath);
+            }
+        }
+    }
+
+    private class FilterTreeModelListener implements TreeModelListener {
+        public void treeNodesChanged(TreeModelEvent e) {
+        }
+
+        public void treeNodesInserted(TreeModelEvent e) {
+        }
+
+        public void treeNodesRemoved(TreeModelEvent e) {
+        }
+
+        public void treeStructureChanged(TreeModelEvent e) {
+            // JTree collapses nodes on structure changes - re-expand the matches while searching
+            if (treeModel.isFiltered() && !expandMatchesPending) {
+                expandMatchesPending = true;
+                SwingUtilities.invokeLater(new Runnable() {
+                    public void run() {
+                        expandMatchesPending = false;
+                        expandMatches();
+                    }
+                });
+            }
+        }
     }
 
     public Project getCurrentProject() {
@@ -147,6 +354,10 @@ public class Navigator extends JPanel {
 
     public void selectModelItem(ModelItem modelItem) {
         TreePath path = treeModel.getPath(modelItem);
+        if (treeModel.isFiltered() && !isPathInModel(path)) {
+            // the item is hidden by the search filter
+            clearFilter();
+        }
         mainTree.setSelectionPath(path);
         mainTree.expandPath(path);
         mainTree.scrollPathToVisible(path);

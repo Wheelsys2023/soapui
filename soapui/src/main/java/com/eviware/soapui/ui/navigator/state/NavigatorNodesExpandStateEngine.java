@@ -16,6 +16,7 @@ public class NavigatorNodesExpandStateEngine {
     private JTree navigatorTree;
     private NavigatorNodesExpandStateProvider navigatorNodesExpandStateProvider;
     private NavigatorTreeExpanedListener treeExpansionListener;
+    private boolean suspended;
 
     /**
      * take "currentNode" and check historical state.
@@ -109,12 +110,28 @@ public class NavigatorNodesExpandStateEngine {
     }
 
     /**
+     * while suspended (e.g. while the navigator is filtered) expand/collapse changes are not persisted
+     *
+     * @param suspended
+     */
+    public void setSuspended(boolean suspended) {
+        this.suspended = suspended;
+    }
+
+    public boolean isSuspended() {
+        return suspended;
+    }
+
+    /**
      * set actual provider values for changed node
      *
      * @param node
      * @param expand
      */
     void setExpandedState(SoapUITreeNode node, boolean expand) {
+        if (suspended || navigatorNodesExpandStateProvider == null) {
+            return;
+        }
         ModelItem modelItem = node.getModelItem();
         navigatorNodesExpandStateProvider.setExpandedState(modelItem, expand);
         if (expand) {
