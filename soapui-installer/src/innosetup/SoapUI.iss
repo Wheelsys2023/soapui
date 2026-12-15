@@ -12,9 +12,10 @@
 #endif
 
 #define AppName "SoapUI"
-; Java installed when no Java 11 or later is found: latest Eclipse Temurin 17 JRE (MSI)
-#define JavaUrl "https://api.adoptium.net/v3/installer/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse?project=jdk"
-#define JavaMsi "temurin-17-jre-x64.msi"
+; Java installed when no Java 11 or later is found: latest Microsoft Build of OpenJDK 11 (JDK, MSI) -
+; the Java SoapUI is developed and tested with
+#define JavaUrl "https://aka.ms/download-jdk/microsoft-jdk-11-windows-x64.msi"
+#define JavaMsi "microsoft-jdk-11-windows-x64.msi"
 #define MinJavaVersion 11
 
 [Setup]
@@ -45,7 +46,7 @@ WizardStyle=modern
 CloseApplications=yes
 
 [Tasks]
-Name: "installjava"; Description: "Download and install Java 17 (Eclipse Temurin JRE, about 30 MB) - required by SoapUI"; GroupDescription: "Java (no Java {#MinJavaVersion} or later was found):"; Check: not IsJavaInstalled
+Name: "installjava"; Description: "Download and install Java 11 (Microsoft Build of OpenJDK, about 165 MB) - required by SoapUI"; GroupDescription: "Java (no Java {#MinJavaVersion} or later was found):"; Check: not IsJavaInstalled
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
@@ -58,7 +59,7 @@ Name: "{autodesktop}\{#AppName} {#AppVersion}"; Filename: "{app}\bin\SoapUI.exe"
 
 [Run]
 ; Java MSI (per-machine) - "runas" asks for administrator rights when SoapUI is installed for the current user only
-Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\{#JavaMsi}"" /passive /norestart ADDLOCAL={code:GetJavaFeatures}"; StatusMsg: "Installing Java 17 (Eclipse Temurin JRE)..."; Verb: "runas"; Flags: shellexec waituntilterminated; Tasks: installjava; Check: IsJavaDownloaded
+Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\{#JavaMsi}"" /passive /norestart ADDLOCAL={code:GetJavaFeatures}"; StatusMsg: "Installing Java 11 (Microsoft Build of OpenJDK)..."; Verb: "runas"; Flags: shellexec waituntilterminated; Tasks: installjava; Check: IsJavaDownloaded
 Filename: "{app}\bin\SoapUI.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]

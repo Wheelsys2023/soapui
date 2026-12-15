@@ -42,7 +42,7 @@ internal static class SoapUILauncher
         if (javaHome == null)
         {
             ShowError("SoapUI needs Java " + MinJavaVersion + " or later, but it was not found.\n\n" +
-                      "Install Java (for example Eclipse Temurin 17 from https://adoptium.net) and start SoapUI again. " +
+                      "Install Java 11 (for example the Microsoft Build of OpenJDK from https://learn.microsoft.com/java/openjdk/download) and start SoapUI again. " +
                       "Running the SoapUI setup again offers to install it for you.");
             return 1;
         }
