@@ -17,6 +17,8 @@
 package com.eviware.x.dialogs;
 
 import java.io.File;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * @author Lars
@@ -31,6 +33,16 @@ public interface XFileDialogs {
     File open(Object action, String title, String extension, String fileType, String current);
 
     File openXML(Object action, String title);
+
+    /**
+     * Lets the user select one or more XML files
+     *
+     * @return the selected files, empty if cancelled
+     */
+    default List<File> openXMLFiles(Object action, String title) {
+        File file = openXML(action, title);
+        return file == null ? Collections.<File>emptyList() : Collections.singletonList(file);
+    }
 
     File openDirectory(Object action, String string, File defaultDirectory);
 

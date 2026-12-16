@@ -54,6 +54,12 @@ Notes:
 * The integration is off for command-line runners (testrunner, mockservicerunner, etc.).
 * To turn it off, start SoapUI with `-Dsoapui.git.disabled=true` (for example by adding it to `JAVA_OPTS` in `bin/soapui.bat` / `bin/soapui.sh`).
 
+**Adding several projects at once**
+
+* **Import Project** accepts several files: select them with Ctrl or Shift in the file dialog.
+* Project files can be dragged from the file manager and dropped anywhere on the navigator tree. They are added from where they are; nothing is copied or moved.
+* Files that are already in the workspace, or are not SoapUI projects, are skipped and listed in one message at the end.
+
 **"No to all" on exit**
 
 * When SoapUI asks on exit whether to save new projects, or to overwrite project files that were modified outside of SoapUI, **No to all** answers the remaining questions of the same kind.

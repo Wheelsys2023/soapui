@@ -27,9 +27,10 @@ import com.eviware.soapui.support.UISupport;
 import com.eviware.soapui.support.action.support.AbstractSoapUIAction;
 
 import java.io.File;
+import java.util.List;
 
 /**
- * Actions for importing an existing SoapUI project file into the current
+ * Actions for importing existing SoapUI project files into the current
  * workspace
  *
  * @author Ole.Matzura
@@ -44,18 +45,15 @@ public class ImportWsdlProjectAction extends AbstractSoapUIAction<WorkspaceImpl>
     }
 
     public void perform(WorkspaceImpl workspace, Object param) {
-        File file = null;
-
         if (param == null || param instanceof SoapUIActions) {
-            file = UISupport.getFileDialogs().openXML(this, messages.get("prompt.title"));
-        } else {
-            file = new File(param.toString());
-        }
-
-        if (file == null) {
+            List<File> files = UISupport.getFileDialogs().openXMLFiles(this, messages.get("prompt.title"));
+            if (!files.isEmpty() && new ProjectFilesImporter(workspace).importAndReport(files) > 0) {
+                Analytics.trackAction(param == null ? SoapUIActions.IMPORT_PROJECT : (SoapUIActions) param);
+            }
             return;
         }
 
+        File file = new File(param.toString());
         String fileName = file.getAbsolutePath();
         if (fileName == null) {
             return;
@@ -67,11 +65,7 @@ public class ImportWsdlProjectAction extends AbstractSoapUIAction<WorkspaceImpl>
             if (project != null) {
                 UISupport.select(project);
             }
-            if (param != null && param instanceof SoapUIActions) {
-                Analytics.trackAction((SoapUIActions) param);
-            } else {
-                Analytics.trackAction(SoapUIActions.IMPORT_PROJECT);
-            }
+            Analytics.trackAction(SoapUIActions.IMPORT_PROJECT);
         } catch (Exception ex) {
             UISupport.showErrorMessage(ex);
         } finally {

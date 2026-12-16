@@ -37,6 +37,7 @@ import com.eviware.soapui.support.dnd.handlers.TestStepToTestStepsDropHandler;
 import com.eviware.soapui.support.dnd.handlers.TestSuiteToProjectDropHandler;
 import com.eviware.soapui.support.dnd.handlers.TestSuiteToTestSuiteDropHandler;
 
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.ToolTipManager;
 import java.awt.AlphaComposite;
@@ -68,8 +69,10 @@ import java.awt.event.MouseEvent;
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 public class SoapUIDragAndDropHandler implements DragGestureListener, DragSourceListener {
     public static final int ON_RANGE = 3;
@@ -79,6 +82,7 @@ public class SoapUIDragAndDropHandler implements DragGestureListener, DragSource
     private static List<ModelItemDropHandler<ModelItem>> handlers;
     private Rectangle2D _raGhost = new Rectangle2D.Float();
     private final int dropType;
+    private Consumer<List<File>> fileDropHandler;
     private Point _ptLast = new Point();
 
     static {
@@ -111,6 +115,13 @@ public class SoapUIDragAndDropHandler implements DragGestureListener, DragSource
         // Also, make this JTree a drag target
         DropTarget dropTarget = new DropTarget(target.getComponent(), new SoapUIDropTargetListener());
         dropTarget.setDefaultActions(DnDConstants.ACTION_COPY_OR_MOVE);
+    }
+
+    /**
+     * @param fileDropHandler receives files that are dropped from other applications; without it they are rejected
+     */
+    public void setFileDropHandler(Consumer<List<File>> fileDropHandler) {
+        this.fileDropHandler = fileDropHandler;
     }
 
     @SuppressWarnings("unchecked")
@@ -216,6 +227,11 @@ public class SoapUIDragAndDropHandler implements DragGestureListener, DragSource
 
         // DropTargetListener interface
         public void dragEnter(DropTargetDragEvent e) {
+            if (isFileDrag(e)) {
+                e.acceptDrag(DnDConstants.ACTION_COPY);
+                return;
+            }
+
             int dt = getDropTypeAtPoint(e.getLocation());
 
             if (dt == DropType.NONE || !isDragAcceptable(e, dt)) {
@@ -252,6 +268,11 @@ public class SoapUIDragAndDropHandler implements DragGestureListener, DragSource
          * This is where the ghost image is drawn
          */
         public void dragOver(DropTargetDragEvent e) {
+            if (isFileDrag(e)) {
+                e.acceptDrag(DnDConstants.ACTION_COPY);
+                return;
+            }
+
             // Even if the mouse is not moving, this method is still invoked 10
             // times per second
             Point pt = e.getLocation();
@@ -351,6 +372,11 @@ public class SoapUIDragAndDropHandler implements DragGestureListener, DragSource
         }
 
         public void dropActionChanged(DropTargetDragEvent e) {
+            if (isFileDrag(e)) {
+                e.acceptDrag(DnDConstants.ACTION_COPY);
+                return;
+            }
+
             int dt = getDropTypeAtPoint(e.getLocation());
 
             if (dt == DropType.NONE || !isDragAcceptable(e, dt)) {
@@ -361,6 +387,11 @@ public class SoapUIDragAndDropHandler implements DragGestureListener, DragSource
         }
 
         public void drop(DropTargetDropEvent e) {
+            if (fileDropHandler != null && e.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                dropFiles(e);
+                return;
+            }
+
             int dt = getDropTypeAtPoint(e.getLocation());
             _timerHover.stop();
 
@@ -406,6 +437,29 @@ public class SoapUIDragAndDropHandler implements DragGestureListener, DragSource
         }
 
         // Helpers...
+        private boolean isFileDrag(DropTargetDragEvent e) {
+            return fileDropHandler != null && e.isDataFlavorSupported(DataFlavor.javaFileListFlavor);
+        }
+
+        @SuppressWarnings("unchecked")
+        private void dropFiles(DropTargetDropEvent e) {
+            // always a copy: after a move the other application would delete the files
+            e.acceptDrop(DnDConstants.ACTION_COPY);
+            try {
+                final List<File> files = (List<File>) e.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
+                e.dropComplete(true);
+                // the other application waits for the drop to end, so handle the files (and any dialogs) afterwards
+                SwingUtilities.invokeLater(new Runnable() {
+                    public void run() {
+                        fileDropHandler.accept(files);
+                    }
+                });
+            } catch (Exception ex) {
+                SoapUI.logError(ex);
+                e.dropComplete(false);
+            }
+        }
+
         public boolean isDragAcceptable(DropTargetDragEvent e, int dt) {
             // Only accept COPY or MOVE gestures (ie LINK is not supported)
             if ((e.getDropAction() & DnDConstants.ACTION_COPY_OR_MOVE) == 0) {

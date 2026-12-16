@@ -23,7 +23,10 @@ import javax.swing.JFileChooser;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.io.File;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -118,6 +121,19 @@ public class SwingFileDialogs implements XFileDialogs {
 
     public File openXML(Object action, String title) {
         return open(action, title, ".xml", "XML Files (*.xml)", null);
+    }
+
+    @Override
+    public List<File> openXMLFiles(Object action, String title) {
+        // the chooser is shared with the dialogs for a single file
+        JFileChooser chooser = getChooser(action);
+        chooser.setMultiSelectionEnabled(true);
+        try {
+            File file = openXML(action, title);
+            return file == null ? Collections.<File>emptyList() : Arrays.asList(chooser.getSelectedFiles());
+        } finally {
+            chooser.setMultiSelectionEnabled(false);
+        }
     }
 
     public File openDirectory(Object action, String title, File defaultDirectory) {

@@ -30,6 +30,7 @@ import com.eviware.soapui.autoupdate.SoapUIUpdateProvider;
 import com.eviware.soapui.impl.RoundButton;
 import com.eviware.soapui.impl.WorkspaceImpl;
 import com.eviware.soapui.impl.actions.ImportWsdlProjectAction;
+import com.eviware.soapui.impl.actions.ProjectFilesImporter;
 import com.eviware.soapui.impl.actions.NewEmptyProjectAction;
 import com.eviware.soapui.impl.actions.NewRestProjectAction;
 import com.eviware.soapui.impl.actions.NewWsdlProjectAction;
@@ -370,6 +371,8 @@ public class SoapUI {
         DragSource dragSource = DragSource.getDefaultDragSource();
         SoapUIDragAndDropHandler navigatorDragAndDropHandler = new SoapUIDragAndDropHandler(
                 new NavigatorDragAndDropable(mainTree), DropType.ON + DropType.AFTER);
+        navigatorDragAndDropHandler.setFileDropHandler(
+                files -> new ProjectFilesImporter((WorkspaceImpl) workspace).importAndReport(files));
 
         dragSource.createDefaultDragGestureRecognizer(mainTree, DnDConstants.ACTION_COPY_OR_MOVE,
                 navigatorDragAndDropHandler);
