@@ -149,9 +149,20 @@ class GitBranches {
         return parseCount(git(repo, "rev-list", "--count", "HEAD", "--not", "--remotes"));
     }
 
+    /**
+     * @return number of commits on the remote branch, as last fetched, that are not in the current branch
+     */
+    static int getBehindCount(File repo) {
+        return hasUpstream(repo) ? countCommits(repo, "HEAD", "@{u}") : 0;
+    }
+
     static GitResult fetch(File repo) {
+        return fetch(repo, GitWorkspaceSupport.GIT_TIMEOUT_SECONDS);
+    }
+
+    static GitResult fetch(File repo, long timeoutSeconds) {
         String remote = getRemote(repo);
-        return remote == null ? new GitResult(0, "") : git(repo, "fetch", remote);
+        return remote == null ? new GitResult(0, "") : GitWorkspaceSupport.git(repo, timeoutSeconds, "fetch", remote);
     }
 
     static GitResult push(File repo) {

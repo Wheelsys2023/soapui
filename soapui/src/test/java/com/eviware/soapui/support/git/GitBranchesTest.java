@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -140,6 +141,36 @@ public class GitBranchesTest {
     }
 
     @Test
+    public void ignoresFilesThatWereOnlySavedAgain() {
+        GitWorkspaceSupport support = GitWorkspaceSupport.getInstance();
+        List<File> files = Arrays.asList(new File(repo, "a.xml"), new File(repo, "b.xml"));
+        commitFile(repo, "a.xml", "<p soapui-version='1'><q/></p>");
+        commitFile(repo, "b.xml", "<p>1</p>");
+        assertTrue(support.getChanges(repo, files).isEmpty());
+
+        write(repo, "a.xml", "<p soapui-version='2'>\n  <q/>\n</p>");
+        assertTrue(support.getChanges(repo, files).isEmpty());
+        write(repo, "b.xml", "<p>2</p>");
+        assertEquals(1, support.getChanges(repo, files).size());
+        assertEquals("b.xml", support.getChanges(repo, files).get(0).path);
+
+        support.restoreFilesWithoutRealChanges(repo, files);
+        assertEquals("<p soapui-version='1'><q/></p>", read("a.xml"));
+        assertEquals("<p>2</p>", read("b.xml"));
+    }
+
+    @Test
+    public void countsNewCommitsOnRemote() {
+        commitFile(colleague, "theirs.xml", "theirs");
+        GitBranches.push(colleague);
+        assertEquals(0, GitBranches.getBehindCount(repo));
+        GitBranches.fetch(repo);
+        assertEquals(1, GitBranches.getBehindCount(repo));
+        GitBranches.createBranch(repo, "unpublished");
+        assertEquals(0, GitBranches.getBehindCount(repo));
+    }
+
+    @Test
     public void findsMainBranch() {
         assertEquals("main", GitBranches.getMainBranch(repo));
         git(repo, "branch", "-m", "main", "master");
@@ -175,12 +206,16 @@ public class GitBranchesTest {
         return clone;
     }
 
-    private static void commitFile(File repository, String name, String content) {
+    private static void write(File repository, String name, String content) {
         try {
             Files.write(new File(repository, name).toPath(), content.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new AssertionError(e);
         }
+    }
+
+    private static void commitFile(File repository, String name, String content) {
+        write(repository, name, content);
         git(repository, "add", name);
         git(repository, "commit", "-q", "-m", "Change " + name);
     }

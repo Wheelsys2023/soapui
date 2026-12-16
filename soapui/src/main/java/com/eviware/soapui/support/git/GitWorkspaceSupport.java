@@ -49,7 +49,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Reader;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -68,8 +71,8 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Git integration for workspaces and projects that live inside git repositories:
  * <ul>
- * <li>offers a pull when a workspace is loaded</li>
- * <li>offers commit / commit &amp; push after saving</li>
+ * <li>offers a pull when a workspace is loaded and the remote has new commits</li>
+ * <li>offers commit / commit &amp; push after saving, if the content of the files has changed</li>
  * <li>offers commit / commit &amp; push (or push) on exit when changes are still pending</li>
  * <li>provides the current branch for the workspace node in the navigator</li>
  * </ul>
@@ -81,7 +84,8 @@ public class GitWorkspaceSupport {
     public static final String DISABLED_PROPERTY = "soapui.git.disabled";
 
     private static final Logger log = LogManager.getLogger(GitWorkspaceSupport.class);
-    private static final long GIT_TIMEOUT_SECONDS = 300;
+    static final long GIT_TIMEOUT_SECONDS = 300;
+    private static final long AUTOMATIC_FETCH_TIMEOUT_SECONDS = 60;
     private static final int MAX_LISTED_FILES = 20;
     private static final GitWorkspaceSupport instance = new GitWorkspaceSupport();
 
@@ -101,26 +105,39 @@ public class GitWorkspaceSupport {
         return instance;
     }
 
+    private static final String COMMIT = "Commit";
+    private static final String COMMIT_AND_PUSH = "Commit & Push";
+    private static final String NOT_NOW = "Not now";
+    private static final String CANCEL = "Cancel";
+
     enum CommitChoice {
         COMMIT, COMMIT_AND_PUSH, SKIP, CANCEL, FAILED
     }
 
     enum CommitMode {
-        AFTER_SAVE("Git Commit", "SoapUI changes saved in ", "Not now"),
-        MENU("Git Commit", "Uncommitted SoapUI changes in ", "Cancel"),
-        BEFORE_OPERATION("Git - uncommitted changes", "These changes have to be committed first in ", "Cancel"),
-        EXIT("Git - uncommitted changes", "There are uncommitted SoapUI changes in ", "Exit without committing", "Cancel");
+        AFTER_SAVE("Git Commit", "SoapUI changes saved in ", NOT_NOW),
+        MENU("Git Commit", "Uncommitted SoapUI changes in ", CANCEL),
+        BEFORE_OPERATION("Git - uncommitted changes", "These changes have to be committed first in ", CANCEL),
+        EXIT("Git - uncommitted changes", "There are uncommitted SoapUI changes in ", "Exit without committing", CANCEL);
 
         final String title;
         final String message;
-        final String[] options;
+        private final List<String> otherOptions;
 
         CommitMode(String title, String message, String... otherOptions) {
             this.title = title;
             this.message = message;
-            List<String> all = new ArrayList<>(Arrays.asList("Commit", "Commit & Push"));
-            all.addAll(Arrays.asList(otherOptions));
-            options = all.toArray(new String[0]);
+            this.otherOptions = Arrays.asList(otherOptions);
+        }
+
+        List<String> getOptions(boolean canPush) {
+            List<String> options = new ArrayList<>();
+            options.add(COMMIT);
+            if (canPush) {
+                options.add(COMMIT_AND_PUSH);
+            }
+            options.addAll(otherOptions);
+            return options;
         }
     }
 
@@ -147,7 +164,7 @@ public class GitWorkspaceSupport {
 
     /**
      * Called while a workspace is loaded, before its projects are loaded. If the workspace file or any of the
-     * project files are inside git repositories, asks the user whether to pull them first.
+     * project files are inside git repositories with new commits on the remote, asks the user whether to pull first.
      *
      * @param files the workspace file and the project files
      * @return true if at least one repository was pulled successfully (the files should be re-read)
@@ -170,13 +187,29 @@ public class GitWorkspaceSupport {
                 return false;
             }
 
-            StringBuilder message = new StringBuilder();
-            message.append(repos.size() == 1 ? "The workspace is loaded from a git repository:\n\n"
-                    : "The workspace is loaded from git repositories:\n\n");
+            fetchForQuestion(new ArrayList<>(repos.keySet()));
+
+            List<File> outdated = new ArrayList<>();
+            StringBuilder message = new StringBuilder("There are new changes on the remote:\n\n");
             for (File repo : repos.keySet()) {
-                message.append("   ").append(repo.getAbsolutePath()).append("   [").append(GitBranches.describeHead(repo)).append("]\n");
+                int behind = GitBranches.getBehindCount(repo);
+                if (behind == 0 || GitBranches.isMergeInProgress(repo)) {
+                    continue;
+                }
+                outdated.add(repo);
+                int ahead = GitBranches.getUnpushedCount(repo);
+                message.append("   ").append(repo.getAbsolutePath()).append("   [")
+                        .append(GitBranches.describeHead(repo)).append("]: ").append(commits(behind));
+                if (ahead > 0) {
+                    message.append(", to be merged with ").append(commits(ahead)).append(" not pushed yet");
+                }
+                message.append("\n");
             }
-            message.append("\nPull the latest changes before loading?");
+            if (outdated.isEmpty()) {
+                log.info("No new commits to pull in " + repos.keySet());
+                return false;
+            }
+            message.append("\nPull them before loading the workspace?");
 
             // JOptionPane directly - UISupport dialogs may still be console dialogs while the workspace loads
             if (JOptionPane.showConfirmDialog(UISupport.getMainFrame(), message.toString(), "Git Pull",
@@ -186,12 +219,9 @@ public class GitWorkspaceSupport {
             }
 
             boolean pulled = false;
-            for (final File repo : repos.keySet()) {
-                GitResult result = runWithProgress("Pulling " + repo.getName() + "...", new Callable<GitResult>() {
-                    public GitResult call() {
-                        return git(repo, "pull", "--ff-only");
-                    }
-                });
+            for (final File repo : outdated) {
+                restoreFilesWithoutRealChanges(repo, repos.get(repo));
+                GitResult result = mergeUpstream(repo);
                 if (result.isSuccess()) {
                     log.info("git pull in [" + repo + "]: " + result.output.trim());
                     pulled = true;
@@ -254,6 +284,10 @@ public class GitWorkspaceSupport {
             for (Map.Entry<File, List<File>> entry : repos.entrySet()) {
                 File repo = entry.getKey();
                 List<GitChange> changes = getChanges(repo, entry.getValue());
+                if (changes.isEmpty() && GitBranches.getUnpushedCount(repo) == 0) {
+                    continue;
+                }
+                fetchForQuestion(Collections.singletonList(repo));
 
                 if (!changes.isEmpty()) {
                     CommitChoice choice = askCommit(repo, changes, CommitMode.EXIT);
@@ -270,7 +304,7 @@ public class GitWorkspaceSupport {
                 if (ahead > 0) {
                     String[] options = {"Push", "Exit without pushing", "Cancel"};
                     int result = JOptionPane.showOptionDialog(UISupport.getMainFrame(),
-                            ahead + " local commit" + (ahead == 1 ? " has" : "s have") + " not been pushed in\n"
+                            commits(ahead) + " not pushed yet in\n"
                                     + repo.getAbsolutePath() + "   [" + GitBranches.describeHead(repo) + "]\n\nPush now?",
                             "Git Push", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options,
                             options[0]);
@@ -315,17 +349,54 @@ public class GitWorkspaceSupport {
         }
 
         prompting = true;
+        final List<File> repos = new ArrayList<>();
         try {
-            Set<File> repos = new LinkedHashSet<>(pendingSavedRepos);
-            pendingSavedRepos.clear();
-
             Map<File, List<File>> filesByRepo = groupByRepository(getSoapUIFiles());
-            for (File repo : repos) {
+            for (File repo : pendingSavedRepos) {
                 List<File> files = filesByRepo.get(repo);
-                if (files == null || snoozedRepos.contains(repo)) {
-                    continue;
+                if (files != null && !snoozedRepos.contains(repo) && !getChanges(repo, files).isEmpty()) {
+                    repos.add(repo);
                 }
-                List<GitChange> changes = getChanges(repo, files);
+            }
+        } catch (RuntimeException e) {
+            SoapUI.logError(e);
+        }
+        pendingSavedRepos.clear();
+        if (repos.isEmpty()) {
+            prompting = false;
+            return;
+        }
+
+        // the user can go on working while the remote is checked
+        Thread worker = new Thread(new Runnable() {
+            public void run() {
+                for (File repo : repos) {
+                    fetchQuietly(repo);
+                }
+                SwingUtilities.invokeLater(new Runnable() {
+                    public void run() {
+                        askCommitAfterSave(repos);
+                    }
+                });
+            }
+        }, "SoapUI git fetch");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void askCommitAfterSave(List<File> repos) {
+        try {
+            if (exiting) {
+                return;
+            }
+            if (operationRunning) {
+                pendingSavedRepos.addAll(repos);
+                return;
+            }
+            // files that were saved during the check are included in the question
+            pendingSavedRepos.removeAll(repos);
+            for (File repo : repos) {
+                List<GitChange> changes = getChanges(repo, getSoapUIFiles(repo));
                 if (!changes.isEmpty()) {
                     askCommit(repo, changes, CommitMode.AFTER_SAVE);
                 }
@@ -334,6 +405,9 @@ public class GitWorkspaceSupport {
             SoapUI.logError(e);
         } finally {
             prompting = false;
+            if (!exiting && !pendingSavedRepos.isEmpty()) {
+                getAfterSaveTimer().restart();
+            }
         }
     }
 
@@ -341,7 +415,14 @@ public class GitWorkspaceSupport {
     // commit / push
     // ------------------------------------------------------------------------------------------------
 
+    /**
+     * The remote should have been fetched, as the question also tells whether it has new commits
+     */
     CommitChoice askCommit(File repo, List<GitChange> changes, CommitMode mode) {
+        int behind = GitBranches.getBehindCount(repo);
+        // a push would be rejected before the operation (e.g. a pull) has brought in the new commits
+        boolean canPush = GitBranches.getRemote(repo) != null && (mode != CommitMode.BEFORE_OPERATION || behind == 0);
+
         JPanel panel = new JPanel();
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
 
@@ -367,6 +448,12 @@ public class GitWorkspaceSupport {
         JTextField messageField = new JTextField(createDefaultCommitMessage(changes));
         addLeft(panel, messageField);
 
+        if (behind > 0 && canPush) {
+            panel.add(Box.createVerticalStrut(8));
+            addLeft(panel, new JLabel("The remote has " + commits(behind) + " that you do not have. "
+                    + COMMIT_AND_PUSH + " merges them first."));
+        }
+
         JCheckBox dontAskAgain = null;
         if (mode == CommitMode.AFTER_SAVE) {
             panel.add(Box.createVerticalStrut(8));
@@ -374,19 +461,22 @@ public class GitWorkspaceSupport {
             addLeft(panel, dontAskAgain);
         }
 
+        List<String> options = mode.getOptions(canPush);
         int result = JOptionPane.showOptionDialog(UISupport.getMainFrame(), panel, mode.title,
-                JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, mode.options, mode.options[1]);
+                JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options.toArray(),
+                canPush ? COMMIT_AND_PUSH : COMMIT);
+        String option = result == JOptionPane.CLOSED_OPTION ? CANCEL : options.get(result);
 
         if (dontAskAgain != null && dontAskAgain.isSelected()) {
             snoozedRepos.add(repo);
         }
 
         CommitChoice choice;
-        if (result == 0) {
+        if (option.equals(COMMIT)) {
             choice = CommitChoice.COMMIT;
-        } else if (result == 1) {
+        } else if (option.equals(COMMIT_AND_PUSH)) {
             choice = CommitChoice.COMMIT_AND_PUSH;
-        } else if (result == JOptionPane.CLOSED_OPTION || mode.options[result].equals("Cancel")) {
+        } else if (option.equals(CANCEL)) {
             return CommitChoice.CANCEL;
         } else {
             return CommitChoice.SKIP;
@@ -441,7 +531,24 @@ public class GitWorkspaceSupport {
         return false;
     }
 
+    /**
+     * Pushes the current branch. If the remote has new commits, they are merged first.
+     */
     boolean push(final File repo) {
+        GitResult fetch = runWithProgress("Checking the remote...", new Callable<GitResult>() {
+            public GitResult call() {
+                return GitBranches.fetch(repo);
+            }
+        });
+        if (!fetch.isSuccess()) {
+            showGitError("Git push failed in " + repo.getAbsolutePath(), fetch);
+            return false;
+        }
+        int behind = GitBranches.getBehindCount(repo);
+        if (behind > 0 && !mergeBeforePush(repo, behind)) {
+            return false;
+        }
+
         GitResult result = runWithProgress("Pushing " + repo.getName() + "...", new Callable<GitResult>() {
             public GitResult call() {
                 return GitBranches.push(repo);
@@ -454,6 +561,72 @@ public class GitWorkspaceSupport {
         }
         showGitError("Git push failed in " + repo.getAbsolutePath(), result);
         return false;
+    }
+
+    private boolean mergeBeforePush(File repo, int behind) {
+        if (GitBranches.isMergeInProgress(repo)) {
+            UISupport.showErrorMessage("A merge is in progress in " + repo.getAbsolutePath()
+                    + ".\nFinish or abort it with a git tool first.");
+            return false;
+        }
+
+        String description = "The remote has " + commits(behind) + ", to be merged before pushing.";
+        if (exiting) {
+            // nothing to reload any more
+            if (JOptionPane.showConfirmDialog(UISupport.getMainFrame(), description + "\n\nMerge and push?", "Git Push",
+                    JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) != JOptionPane.YES_OPTION) {
+                return false;
+            }
+            restoreFilesWithoutRealChanges(repo, getSoapUIFiles(repo));
+            GitResult merge = mergeUpstream(repo);
+            if (!merge.isSuccess()) {
+                showGitError("Git merge failed in " + repo.getAbsolutePath(), merge);
+            }
+            return merge.isSuccess();
+        }
+
+        boolean wasRunning = operationRunning;
+        operationRunning = true;
+        try {
+            GitFileOperation operation = new GitFileOperation(this, repo);
+            return operation.prepare("Git Push", description) && operation.finish("Git merge", mergeUpstream(repo));
+        } finally {
+            operationRunning = wasRunning;
+        }
+    }
+
+    GitResult mergeUpstream(final File repo) {
+        return runWithProgress("Pulling " + repo.getName() + "...", new Callable<GitResult>() {
+            public GitResult call() {
+                return GitBranches.merge(repo, "@{u}");
+            }
+        });
+    }
+
+    /**
+     * Fetches before a question, so that it is based on the latest state of the remote. If that is not possible
+     * (e.g. offline), the last known state is used.
+     */
+    void fetchForQuestion(final List<File> repos) {
+        runWithProgress("Checking the remote...", new Callable<Void>() {
+            public Void call() {
+                for (File repo : repos) {
+                    fetchQuietly(repo);
+                }
+                return null;
+            }
+        });
+    }
+
+    private static void fetchQuietly(File repo) {
+        GitResult result = GitBranches.fetch(repo, AUTOMATIC_FETCH_TIMEOUT_SECONDS);
+        if (!result.isSuccess()) {
+            log.warn("git fetch failed in [" + repo + "]: " + result.output.trim());
+        }
+    }
+
+    static String commits(int count) {
+        return count + (count == 1 ? " commit" : " commits");
     }
 
     private static String createDefaultCommitMessage(List<GitChange> changes) {
@@ -662,9 +835,45 @@ public class GitWorkspaceSupport {
     }
 
     /**
-     * @return the uncommitted changes of the given SoapUI files (composite projects are folders)
+     * @return the uncommitted changes of the given SoapUI files (composite projects are folders), without files whose
+     * content is the same as in the last commit
      */
     List<GitChange> getChanges(File repo, List<File> files) {
+        List<GitChange> changes = getStatus(repo, files);
+        changes.removeIf(change -> hasNoRealChange(repo, change));
+        return changes;
+    }
+
+    /**
+     * Restores files that differ from the last commit only by how they were saved, as git would refuse to change them
+     */
+    void restoreFilesWithoutRealChanges(File repo, List<File> files) {
+        for (GitChange change : getStatus(repo, files)) {
+            if (hasNoRealChange(repo, change)) {
+                GitResult result = git(repo, "checkout", "HEAD", "--", change.path);
+                if (!result.isSuccess()) {
+                    log.warn("Could not restore [" + change.path + "]: " + result.output.trim());
+                }
+            }
+        }
+    }
+
+    private static boolean hasNoRealChange(File repo, GitChange change) {
+        if (!change.code.trim().matches("M+") || !change.path.toLowerCase(Locale.ROOT).endsWith(".xml")) {
+            return false;
+        }
+        GitResult committed = git(repo, "show", "HEAD:" + change.path);
+        if (!committed.isSuccess()) {
+            return false;
+        }
+        try (Reader file = Files.newBufferedReader(new File(repo, change.path).toPath(), StandardCharsets.UTF_8)) {
+            return XmlContentComparator.hasSameContent(new StringReader(committed.output), file);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private List<GitChange> getStatus(File repo, List<File> files) {
         List<GitChange> changes = new ArrayList<>();
         GitResult result = git(repo, "status", "--porcelain", "-z", "--untracked-files=all");
         if (!result.isSuccess()) {
@@ -791,6 +1000,10 @@ public class GitWorkspaceSupport {
     }
 
     static GitResult git(File dir, String... args) {
+        return git(dir, GIT_TIMEOUT_SECONDS, args);
+    }
+
+    static GitResult git(File dir, long timeoutSeconds, String... args) {
         List<String> command = new ArrayList<>();
         command.add("git");
         command.add("-c");
@@ -824,7 +1037,7 @@ public class GitWorkspaceSupport {
             reader.setDaemon(true);
             reader.start();
 
-            if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 return new GitResult(-1, "git " + String.join(" ", args) + " timed out");
             }

@@ -17,13 +17,9 @@
 package com.eviware.soapui.support.git;
 
 import com.eviware.soapui.SoapUI;
-import com.eviware.soapui.impl.WorkspaceImpl;
 import com.eviware.soapui.impl.wsdl.WsdlProject;
 import com.eviware.soapui.model.project.Project;
-import com.eviware.soapui.model.project.SaveStatus;
-import com.eviware.soapui.support.SoapUIException;
 import com.eviware.soapui.support.UISupport;
-import com.eviware.soapui.support.git.GitWorkspaceSupport.CommitChoice;
 import com.eviware.soapui.support.git.GitWorkspaceSupport.CommitMode;
 import com.eviware.soapui.support.git.GitWorkspaceSupport.GitChange;
 import com.eviware.soapui.support.git.GitWorkspaceSupport.GitResult;
@@ -37,6 +33,7 @@ import javax.swing.event.MenuListener;
 import java.awt.event.ActionEvent;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
 
@@ -185,25 +182,25 @@ public class GitMenu extends JMenu {
             support.showGitError("Git pull failed in " + repo.getAbsolutePath(), fetch);
             return;
         }
-        int behind = GitBranches.countCommits(repo, "HEAD", "@{u}");
+        int behind = GitBranches.getBehindCount(repo);
         if (behind == 0) {
             info("Git Pull", "The branch " + GitBranches.describeHead(repo) + " is already up to date.");
             return;
         }
-        if (!prepareFileChanges(repo, "Git Pull", behind + " new commit(s) will be pulled.")) {
+        if (!prepareFileChanges(repo, "Git Pull", GitWorkspaceSupport.commits(behind) + " to pull.")) {
             return;
         }
         if (GitBranches.countCommits(repo, "@{u}", "HEAD") > 0 && !confirm("Git Pull",
                 "The branch also has local commits that have not been pushed.\nMerge the remote changes with them?")) {
             return;
         }
-        GitResult result = run("Pulling " + repo.getName() + "...", () -> GitBranches.merge(repo, "@{u}"));
-        finishFileChanges("Git pull", repo, result);
+        finishFileChanges("Git pull", repo, support.mergeUpstream(repo));
     }
 
     private void commit(File repo) {
-        int answer = askToSave("Git Commit", "Save all open projects before committing?");
-        if (answer == JOptionPane.CANCEL_OPTION || (answer == JOptionPane.YES_OPTION && !save(false))) {
+        int answer = GitFileOperation.askToSave("Git Commit", "Save all open projects before committing?");
+        if (answer == JOptionPane.CANCEL_OPTION
+                || (answer == JOptionPane.YES_OPTION && !GitFileOperation.save(false))) {
             return;
         }
         List<GitChange> changes = support.getChanges(repo, support.getSoapUIFiles(repo));
@@ -211,6 +208,7 @@ public class GitMenu extends JMenu {
             info("Git Commit", "There are no uncommitted changes in the SoapUI files.");
             return;
         }
+        support.fetchForQuestion(Collections.singletonList(repo));
         support.askCommit(repo, changes, CommitMode.MENU);
     }
 
@@ -224,7 +222,7 @@ public class GitMenu extends JMenu {
             return;
         }
         if (support.push(repo)) {
-            info("Git Push", "Pushed " + GitBranches.describeHead(repo) + " (" + unpushed + " commit(s)).");
+            info("Git Push", "Pushed " + GitBranches.describeHead(repo) + ".");
         }
     }
 
@@ -377,66 +375,12 @@ public class GitMenu extends JMenu {
     // keeping the open workspace and the files on disk in sync
     // ------------------------------------------------------------------------------------------------
 
-    /**
-     * Closes the editors, saves the projects and has the changed SoapUI files committed.
-     *
-     * @return false if the operation should not continue
-     */
     private boolean prepareFileChanges(File repo, String title, String description) {
-        if (SoapUI.getTestMonitor().hasRunningTests()) {
-            UISupport.showErrorMessage("This is not possible while tests are running.");
-            return false;
-        }
-        int answer = askToSave(title, description + " The workspace will be reloaded.\n\n"
-                + "Save all open projects first? Unsaved project changes are lost if you select No.");
-        if (answer == JOptionPane.CANCEL_OPTION || !SoapUI.getDesktop().closeAll()) {
-            return false;
-        }
-        // as when switching workspaces, the workspace itself (its list of projects) is always saved
-        if (!save(answer == JOptionPane.NO_OPTION)) {
-            return false;
-        }
-
-        List<GitChange> changes = support.getChanges(repo, support.getSoapUIFiles(repo));
-        if (changes.isEmpty()) {
-            return true;
-        }
-        CommitChoice choice = support.askCommit(repo, changes, CommitMode.BEFORE_OPERATION);
-        return choice == CommitChoice.COMMIT || choice == CommitChoice.COMMIT_AND_PUSH;
+        return new GitFileOperation(support, repo).prepare(title, description);
     }
 
-    private static int askToSave(String title, String question) {
-        int answer = JOptionPane.showConfirmDialog(UISupport.getMainFrame(), question, title,
-                JOptionPane.YES_NO_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
-        return answer == JOptionPane.CLOSED_OPTION ? JOptionPane.CANCEL_OPTION : answer;
-    }
-
-    private static boolean save(boolean workspaceOnly) {
-        return ((WorkspaceImpl) SoapUI.getWorkspace()).save(workspaceOnly) == SaveStatus.SUCCESS;
-    }
-
-    /**
-     * Reports errors and reloads the workspace - also after a failure, as files may have been rewritten.
-     */
     private boolean finishFileChanges(String operation, File repo, GitResult result) {
-        if (result.isSuccess()) {
-            SoapUI.log.info(operation + " in [" + repo + "]: " + result.output.trim());
-        } else {
-            support.showGitError(operation + " failed in " + repo.getAbsolutePath(), result);
-        }
-
-        WorkspaceImpl workspace = (WorkspaceImpl) SoapUI.getWorkspace();
-        File file = new File(workspace.getPath());
-        if (file.exists()) {
-            try {
-                workspace.switchWorkspace(file);
-                UISupport.select(workspace);
-            } catch (SoapUIException e) {
-                UISupport.showErrorMessage(e);
-                return false;
-            }
-        }
-        return result.isSuccess();
+        return new GitFileOperation(support, repo).finish(operation, result);
     }
 
     private boolean checkNoMergeInProgress(File repo) {

@@ -25,9 +25,9 @@ This is the Wheelsys fork of SoapUI Open Source ([Wheelsys2023/soapui](https://g
 
 If the workspace file or any of its project files is inside a git repository, SoapUI offers git actions at three points, and at any time from the **Git** menu:
 
-1. **Loading a workspace:** asks whether to pull the latest changes (`git pull --ff-only`) before the projects are loaded. Merge commits are never created; if the pull fails, the git output is shown and loading continues.
-2. **After saving:** if the saved SoapUI files have uncommitted changes, asks for a commit message and offers **Commit**, **Commit & Push** or **Not now**. Several saves in a row (for example *Save All*) give one question per repository. *Don't ask again after saving in this session* turns the question off until SoapUI is restarted, which is useful with auto-save.
-3. **Exiting SoapUI:** if there are still uncommitted changes, offers **Commit**, **Commit & Push**, **Exit without committing** or **Cancel** (which returns to SoapUI). If everything is committed but there are local commits that have not been pushed, offers **Push**.
+1. **Loading a workspace:** checks the remote, and only if it has new commits asks whether to pull them before the projects are loaded. Local commits that have not been pushed are merged with them. If the pull fails, the git output is shown and loading continues.
+2. **After saving:** if the content of the SoapUI files has changed since the last commit, checks the remote, asks for a commit message and offers **Commit**, **Commit & Push** or **Not now**. Several saves in a row (for example *Save All*) give one question per repository. *Don't ask again after saving in this session* turns the question off until SoapUI is restarted, which is useful with auto-save.
+3. **Exiting SoapUI:** if there are still uncommitted changes, offers **Commit**, **Commit & Push**, **Exit without committing** or **Cancel** (which returns to SoapUI). If everything is committed but there are local commits that have not been pushed, offers **Push**. If there is nothing to commit or push, nothing is asked.
 
 The current branch is shown after the workspace name in the navigator, for example *Team Workspace (main)*. If the projects are in several repositories on different branches, each repository is listed with its branch.
 
@@ -49,6 +49,9 @@ The **Git** menu has the same actions on demand, and branches:
 
 Notes:
 
+* Files that were only saved again are not treated as changed. Differences in line endings, pretty printing and the `soapui-version` attribute are ignored, so saving with another version of SoapUI does not cause a commit.
+* If the remote has new commits when you push, SoapUI tells you and merges them first. While SoapUI is running, the workspace is reloaded afterwards.
+* If the remote cannot be reached (for example offline), the questions are based on its last known state.
 * Only the SoapUI files (the workspace file and the project files or composite project folders) are added and committed. Pull, switch and merge work on the whole repository, as in git itself.
 * The `git` command line is used, so your normal credentials (for example Git Credential Manager) work for pull and push. `git` must be on the `PATH`; without it the integration is silently disabled.
 * The integration is off for command-line runners (testrunner, mockservicerunner, etc.).
