@@ -23,18 +23,40 @@ This is the Wheelsys fork of SoapUI Open Source ([Wheelsys2023/soapui](https://g
 
 **Git integration for workspaces**
 
-If the workspace file or any of its project files is inside a git repository, SoapUI offers git actions at three points:
+If the workspace file or any of its project files is inside a git repository, SoapUI offers git actions at three points, and at any time from the **Git** menu:
 
 1. **Loading a workspace:** asks whether to pull the latest changes (`git pull --ff-only`) before the projects are loaded. Merge commits are never created; if the pull fails, the git output is shown and loading continues.
 2. **After saving:** if the saved SoapUI files have uncommitted changes, asks for a commit message and offers **Commit**, **Commit & Push** or **Not now**. Several saves in a row (for example *Save All*) give one question per repository. *Don't ask again after saving in this session* turns the question off until SoapUI is restarted, which is useful with auto-save.
 3. **Exiting SoapUI:** if there are still uncommitted changes, offers **Commit**, **Commit & Push**, **Exit without committing** or **Cancel** (which returns to SoapUI). If everything is committed but there are local commits that have not been pushed, offers **Push**.
 
+The current branch is shown after the workspace name in the navigator, for example *Team Workspace (main)*. If the projects are in several repositories on different branches, each repository is listed with its branch.
+
+The **Git** menu has the same actions on demand, and branches:
+
+| Menu item | What it does |
+| --- | --- |
+| **Pull** | Gets the new commits of the current branch. If there are also local commits that have not been pushed, asks before merging the two. |
+| **Commit...** | Optionally saves the open projects, then commits the changed SoapUI files. |
+| **Push** | Pushes the current branch. A new branch is published to the remote. |
+| **New Branch...** | Creates a branch from the current one and switches to it. Open projects and unsaved changes stay as they are. |
+| **Switch Branch...** | Switches to another local branch, or to one that exists only on the remote. |
+| **Merge from main...** | Updates `main` from the remote and merges it into the current branch. |
+| **Merge into main...** | Updates `main` from the remote, merges the current branch into it, returns to the current branch and offers to push `main`. |
+
+* The main branch is `main`, otherwise `master`, otherwise the default branch of the remote. The menu shows its actual name.
+* Pull, switch and merge change the project files, so SoapUI first asks to save the open projects, requires uncommitted SoapUI changes to be committed, and reloads the workspace afterwards.
+* If a merge has conflicts, it is cancelled and the files stay as they were. Resolve such a merge with another git tool.
+
 Notes:
 
-* Only the SoapUI files (the workspace file and the project files or composite project folders) are added and committed. Other files in the repository are never touched.
+* Only the SoapUI files (the workspace file and the project files or composite project folders) are added and committed. Pull, switch and merge work on the whole repository, as in git itself.
 * The `git` command line is used, so your normal credentials (for example Git Credential Manager) work for pull and push. `git` must be on the `PATH`; without it the integration is silently disabled.
 * The integration is off for command-line runners (testrunner, mockservicerunner, etc.).
 * To turn it off, start SoapUI with `-Dsoapui.git.disabled=true` (for example by adding it to `JAVA_OPTS` in `bin/soapui.bat` / `bin/soapui.sh`).
+
+**"No to all" on exit**
+
+* When SoapUI asks on exit whether to save new projects, or to overwrite project files that were modified outside of SoapUI, **No to all** answers the remaining questions of the same kind.
 
 **Security fix from 5.10.1**
 

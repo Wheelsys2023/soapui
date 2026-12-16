@@ -23,6 +23,7 @@ import com.eviware.soapui.model.tree.SoapUITreeModel;
 import com.eviware.soapui.model.tree.SoapUITreeNode;
 import com.eviware.soapui.model.workspace.Workspace;
 import com.eviware.soapui.settings.UISettings;
+import com.eviware.soapui.support.git.GitWorkspaceSupport;
 
 import javax.swing.event.TreeModelEvent;
 import java.util.ArrayList;
@@ -62,6 +63,15 @@ public class WorkspaceTreeNode extends AbstractModelItemTreeNode<Workspace> {
             treeNode.getModelItem().removePropertyChangeListener(Project.NAME_PROPERTY, propertyChangeListener);
             treeNode.release();
         }
+    }
+
+    /**
+     * @return the workspace name followed by the current git branch, e.g. "Team Workspace (main)"
+     */
+    @Override
+    public String toString() {
+        String branch = GitWorkspaceSupport.getInstance().getBranchLabel();
+        return branch == null ? super.toString() : super.toString() + " (" + branch + ")";
     }
 
     public Workspace getWorkspace() {

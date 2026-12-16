@@ -52,6 +52,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -70,7 +71,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * <li>offers a pull when a workspace is loaded</li>
  * <li>offers commit / commit &amp; push after saving</li>
  * <li>offers commit / commit &amp; push (or push) on exit when changes are still pending</li>
+ * <li>provides the current branch for the workspace node in the navigator</li>
  * </ul>
+ * The operations of the Git menu are in {@link GitMenu}.
  * Uses the git command line so that the user's normal credential helpers work for pull/push.
  * Can be disabled with the system property <code>soapui.git.disabled=true</code>.
  */
@@ -83,19 +86,42 @@ public class GitWorkspaceSupport {
     private static final GitWorkspaceSupport instance = new GitWorkspaceSupport();
 
     private Boolean gitAvailable;
-    private final Map<String, File> repoRootCache = new HashMap<>();
+    private final Map<String, File> repoRootCache = Collections.synchronizedMap(new HashMap<String, File>());
     private final Set<File> pendingSavedRepos = new LinkedHashSet<>();
     private final Set<File> snoozedRepos = new HashSet<>();
     private Timer afterSaveTimer;
     private boolean prompting;
     private boolean exiting;
+    private boolean operationRunning;
+    private String branchLabel;
+    private boolean branchRefreshRunning;
+    private boolean branchRefreshRequested;
 
     public static GitWorkspaceSupport getInstance() {
         return instance;
     }
 
-    private enum CommitChoice {
-        COMMIT, COMMIT_AND_PUSH, SKIP, CANCEL
+    enum CommitChoice {
+        COMMIT, COMMIT_AND_PUSH, SKIP, CANCEL, FAILED
+    }
+
+    enum CommitMode {
+        AFTER_SAVE("Git Commit", "SoapUI changes saved in ", "Not now"),
+        MENU("Git Commit", "Uncommitted SoapUI changes in ", "Cancel"),
+        BEFORE_OPERATION("Git - uncommitted changes", "These changes have to be committed first in ", "Cancel"),
+        EXIT("Git - uncommitted changes", "There are uncommitted SoapUI changes in ", "Exit without committing", "Cancel");
+
+        final String title;
+        final String message;
+        final String[] options;
+
+        CommitMode(String title, String message, String... otherOptions) {
+            this.title = title;
+            this.message = message;
+            List<String> all = new ArrayList<>(Arrays.asList("Commit", "Commit & Push"));
+            all.addAll(Arrays.asList(otherOptions));
+            options = all.toArray(new String[0]);
+        }
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -127,6 +153,12 @@ public class GitWorkspaceSupport {
      * @return true if at least one repository was pulled successfully (the files should be re-read)
      */
     public boolean offerPullOnLoad(List<File> files) {
+        // the Git menu reloads the workspace after changing the files itself
+        if (operationRunning) {
+            return false;
+        }
+        // the workspace has no projects yet, so it must not be auto-saved while the question is open
+        operationRunning = true;
         try {
             if (!isEnabled()) {
                 return false;
@@ -142,7 +174,7 @@ public class GitWorkspaceSupport {
             message.append(repos.size() == 1 ? "The workspace is loaded from a git repository:\n\n"
                     : "The workspace is loaded from git repositories:\n\n");
             for (File repo : repos.keySet()) {
-                message.append("   ").append(repo.getAbsolutePath()).append("   [").append(getBranch(repo)).append("]\n");
+                message.append("   ").append(repo.getAbsolutePath()).append("   [").append(GitBranches.describeHead(repo)).append("]\n");
             }
             message.append("\nPull the latest changes before loading?");
 
@@ -171,6 +203,8 @@ public class GitWorkspaceSupport {
         } catch (RuntimeException e) {
             SoapUI.logError(e);
             return false;
+        } finally {
+            operationRunning = false;
         }
     }
 
@@ -179,7 +213,7 @@ public class GitWorkspaceSupport {
      * "Save All" results in a single question per repository.
      */
     public void fileSaved(final File file) {
-        if (file == null || !isEnabled()) {
+        if (file == null || operationRunning || !isEnabled()) {
             return;
         }
 
@@ -189,6 +223,7 @@ public class GitWorkspaceSupport {
                     return;
                 }
                 File repo = findRepositoryRoot(file);
+                refreshBranchLabel();
                 if (repo == null || snoozedRepos.contains(repo)) {
                     return;
                 }
@@ -221,22 +256,22 @@ public class GitWorkspaceSupport {
                 List<GitChange> changes = getChanges(repo, entry.getValue());
 
                 if (!changes.isEmpty()) {
-                    CommitChoice choice = askCommit(repo, entry.getValue(), changes, true);
+                    CommitChoice choice = askCommit(repo, changes, CommitMode.EXIT);
                     if (choice == CommitChoice.CANCEL) {
                         exiting = false;
                         return false;
                     }
-                    if (choice == CommitChoice.COMMIT || choice == CommitChoice.COMMIT_AND_PUSH) {
+                    if (choice != CommitChoice.SKIP) {
                         continue;
                     }
                 }
 
-                int ahead = getAheadCount(repo);
+                int ahead = GitBranches.getUnpushedCount(repo);
                 if (ahead > 0) {
                     String[] options = {"Push", "Exit without pushing", "Cancel"};
                     int result = JOptionPane.showOptionDialog(UISupport.getMainFrame(),
                             ahead + " local commit" + (ahead == 1 ? " has" : "s have") + " not been pushed in\n"
-                                    + repo.getAbsolutePath() + "   [" + getBranch(repo) + "]\n\nPush now?",
+                                    + repo.getAbsolutePath() + "   [" + GitBranches.describeHead(repo) + "]\n\nPush now?",
                             "Git Push", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options,
                             options[0]);
                     if (result == 2 || result == JOptionPane.CLOSED_OPTION) {
@@ -271,6 +306,10 @@ public class GitWorkspaceSupport {
     }
 
     private void promptAfterSave() {
+        if (operationRunning) {
+            getAfterSaveTimer().restart();
+            return;
+        }
         if (prompting || exiting || pendingSavedRepos.isEmpty()) {
             return;
         }
@@ -288,7 +327,7 @@ public class GitWorkspaceSupport {
                 }
                 List<GitChange> changes = getChanges(repo, files);
                 if (!changes.isEmpty()) {
-                    askCommit(repo, files, changes, false);
+                    askCommit(repo, changes, CommitMode.AFTER_SAVE);
                 }
             }
         } catch (RuntimeException e) {
@@ -302,12 +341,11 @@ public class GitWorkspaceSupport {
     // commit / push
     // ------------------------------------------------------------------------------------------------
 
-    private CommitChoice askCommit(File repo, List<File> files, List<GitChange> changes, boolean onExit) {
+    CommitChoice askCommit(File repo, List<GitChange> changes, CommitMode mode) {
         JPanel panel = new JPanel();
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
 
-        addLeft(panel, new JLabel((onExit ? "There are uncommitted SoapUI changes in " : "SoapUI changes saved in ")
-                + repo.getAbsolutePath() + "   [" + getBranch(repo) + "]"));
+        addLeft(panel, new JLabel(mode.message + repo.getAbsolutePath() + "   [" + GitBranches.describeHead(repo) + "]"));
         panel.add(Box.createVerticalStrut(8));
 
         StringBuilder listing = new StringBuilder();
@@ -330,19 +368,14 @@ public class GitWorkspaceSupport {
         addLeft(panel, messageField);
 
         JCheckBox dontAskAgain = null;
-        if (!onExit) {
+        if (mode == CommitMode.AFTER_SAVE) {
             panel.add(Box.createVerticalStrut(8));
             dontAskAgain = new JCheckBox("Don't ask again after saving in this session (you will still be asked on exit)");
             addLeft(panel, dontAskAgain);
         }
 
-        String[] options = onExit
-                ? new String[]{"Commit", "Commit & Push", "Exit without committing", "Cancel"}
-                : new String[]{"Commit", "Commit & Push", "Not now"};
-
-        int result = JOptionPane.showOptionDialog(UISupport.getMainFrame(), panel,
-                onExit ? "Git - uncommitted changes" : "Git Commit", JOptionPane.DEFAULT_OPTION,
-                JOptionPane.QUESTION_MESSAGE, null, options, options[1]);
+        int result = JOptionPane.showOptionDialog(UISupport.getMainFrame(), panel, mode.title,
+                JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, mode.options, mode.options[1]);
 
         if (dontAskAgain != null && dontAskAgain.isSelected()) {
             snoozedRepos.add(repo);
@@ -353,7 +386,7 @@ public class GitWorkspaceSupport {
             choice = CommitChoice.COMMIT;
         } else if (result == 1) {
             choice = CommitChoice.COMMIT_AND_PUSH;
-        } else if (onExit && (result == 3 || result == JOptionPane.CLOSED_OPTION)) {
+        } else if (result == JOptionPane.CLOSED_OPTION || mode.options[result].equals("Cancel")) {
             return CommitChoice.CANCEL;
         } else {
             return CommitChoice.SKIP;
@@ -364,7 +397,10 @@ public class GitWorkspaceSupport {
             message = createDefaultCommitMessage(changes);
         }
 
-        if (commit(repo, changes, message) && choice == CommitChoice.COMMIT_AND_PUSH) {
+        if (!commit(repo, changes, message)) {
+            return CommitChoice.FAILED;
+        }
+        if (choice == CommitChoice.COMMIT_AND_PUSH) {
             push(repo);
         }
         return choice;
@@ -405,15 +441,10 @@ public class GitWorkspaceSupport {
         return false;
     }
 
-    private boolean push(final File repo) {
+    boolean push(final File repo) {
         GitResult result = runWithProgress("Pushing " + repo.getName() + "...", new Callable<GitResult>() {
             public GitResult call() {
-                GitResult push = git(repo, "push");
-                if (!push.isSuccess() && push.output.contains("has no upstream branch")) {
-                    String branch = getBranch(repo);
-                    push = git(repo, "push", "-u", "origin", branch);
-                }
-                return push;
+                return GitBranches.push(repo);
             }
         });
 
@@ -447,6 +478,111 @@ public class GitWorkspaceSupport {
             message.append(" and ").append(names.size() - 5).append(" more");
         }
         return message.toString();
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Git menu and branch label
+    // ------------------------------------------------------------------------------------------------
+
+    /**
+     * @return true while the Git menu changes files; projects must not be saved by timers in the meantime
+     */
+    public boolean isOperationRunning() {
+        return operationRunning;
+    }
+
+    void setOperationRunning(boolean operationRunning) {
+        this.operationRunning = operationRunning;
+    }
+
+    /**
+     * @param recheck also look again for repositories in folders that were not in a repository before
+     */
+    List<File> getWorkspaceRepositories(boolean recheck) {
+        if (!isEnabled()) {
+            return new ArrayList<>();
+        }
+        if (recheck) {
+            repoRootCache.values().removeAll(Collections.singleton(null));
+        }
+        return new ArrayList<>(groupByRepository(getSoapUIFiles()).keySet());
+    }
+
+    List<File> getSoapUIFiles(File repo) {
+        List<File> files = groupByRepository(getSoapUIFiles()).get(repo);
+        return files == null ? new ArrayList<File>() : files;
+    }
+
+    /**
+     * @return the current branch to show after the workspace name, or null if the workspace is not in a repository
+     */
+    public String getBranchLabel() {
+        return branchLabel;
+    }
+
+    /**
+     * Reads the current branch in the background and updates the workspace node in the navigator if it has changed.
+     * Has to be called on the event dispatch thread.
+     */
+    public void refreshBranchLabel() {
+        if (!isEnabled()) {
+            return;
+        }
+        if (branchRefreshRunning) {
+            branchRefreshRequested = true;
+            return;
+        }
+        branchRefreshRunning = true;
+        final List<File> files = getSoapUIFiles();
+        Thread worker = new Thread(new Runnable() {
+            public void run() {
+                String label = branchLabel;
+                try {
+                    label = createBranchLabel(new ArrayList<>(groupByRepository(files).keySet()));
+                } catch (RuntimeException e) {
+                    log.warn("Failed to read the current git branch", e);
+                }
+                final String newLabel = label;
+                SwingUtilities.invokeLater(new Runnable() {
+                    public void run() {
+                        branchRefreshRunning = false;
+                        setBranchLabel(newLabel);
+                        if (branchRefreshRequested) {
+                            branchRefreshRequested = false;
+                            refreshBranchLabel();
+                        }
+                    }
+                });
+            }
+        }, "SoapUI git branch");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void setBranchLabel(String label) {
+        if (label == null ? branchLabel != null : !label.equals(branchLabel)) {
+            branchLabel = label;
+            if (SoapUI.getNavigator() != null) {
+                SoapUI.getNavigator().updateWorkspaceNode();
+            }
+        }
+    }
+
+    /**
+     * @return "main", or "repo1: main, repo2: test" if the repositories are on different branches
+     */
+    static String createBranchLabel(List<File> repos) {
+        Set<String> branches = new LinkedHashSet<>();
+        List<String> labels = new ArrayList<>();
+        for (File repo : repos) {
+            String branch = GitBranches.describeHead(repo);
+            branches.add(branch);
+            labels.add(repo.getName() + ": " + branch);
+        }
+        if (branches.isEmpty()) {
+            return null;
+        }
+        return branches.size() == 1 ? branches.iterator().next() : String.join(", ", labels);
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -498,7 +634,7 @@ public class GitWorkspaceSupport {
     /**
      * @return the root folder of the git working tree containing the file, or null
      */
-    private File findRepositoryRoot(File file) {
+    File findRepositoryRoot(File file) {
         File dir = file.isDirectory() ? file : file.getAbsoluteFile().getParentFile();
         while (dir != null && !dir.exists()) {
             dir = dir.getParentFile();
@@ -528,7 +664,7 @@ public class GitWorkspaceSupport {
     /**
      * @return the uncommitted changes of the given SoapUI files (composite projects are folders)
      */
-    private List<GitChange> getChanges(File repo, List<File> files) {
+    List<GitChange> getChanges(File repo, List<File> files) {
         List<GitChange> changes = new ArrayList<>();
         GitResult result = git(repo, "status", "--porcelain", "-z", "--untracked-files=all");
         if (!result.isSuccess()) {
@@ -587,28 +723,11 @@ public class GitWorkspaceSupport {
         }
     }
 
-    private int getAheadCount(File repo) {
-        GitResult result = git(repo, "rev-list", "--count", "@{u}..HEAD");
-        if (result.isSuccess()) {
-            try {
-                return Integer.parseInt(result.output.trim());
-            } catch (NumberFormatException e) {
-                return 0;
-            }
-        }
-        return 0;
-    }
-
-    private String getBranch(File repo) {
-        GitResult result = git(repo, "rev-parse", "--abbrev-ref", "HEAD");
-        return result.isSuccess() ? result.output.trim() : "?";
-    }
-
     // ------------------------------------------------------------------------------------------------
     // infrastructure
     // ------------------------------------------------------------------------------------------------
 
-    private void showGitError(String title, GitResult result) {
+    void showGitError(String title, GitResult result) {
         log.error(title + ": " + result.output);
         JTextArea area = new JTextArea(result.output.trim().isEmpty() ? "git exited with code " + result.exitCode
                 : result.output.trim());
@@ -622,7 +741,7 @@ public class GitWorkspaceSupport {
     /**
      * runs the task in a background thread while showing a modal progress dialog (keeps the UI responsive)
      */
-    private <T> T runWithProgress(String title, final Callable<T> task) {
+    <T> T runWithProgress(String title, final Callable<T> task) {
         if (!SwingUtilities.isEventDispatchThread()) {
             try {
                 return task.call();

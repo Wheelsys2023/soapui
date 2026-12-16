@@ -363,6 +363,13 @@ public class Navigator extends JPanel {
         mainTree.scrollPathToVisible(path);
     }
 
+    /**
+     * Repaints the workspace node after its git branch has changed
+     */
+    public void updateWorkspaceNode() {
+        treeModel.notifyNodeChanged((SoapUITreeNode) treeModel.getRoot());
+    }
+
     public TreePath getTreePath(ModelItem modelItem) {
         return treeModel.getPath(modelItem);
     }

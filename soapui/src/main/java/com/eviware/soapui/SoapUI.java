@@ -78,6 +78,7 @@ import com.eviware.soapui.support.SoapUIException;
 import com.eviware.soapui.support.StringUtils;
 import com.eviware.soapui.support.Tools;
 import com.eviware.soapui.support.UISupport;
+import com.eviware.soapui.support.git.GitMenu;
 import com.eviware.soapui.support.git.GitWorkspaceSupport;
 import com.eviware.soapui.support.action.SoapUIAction;
 import com.eviware.soapui.support.action.SoapUIActionRegistry;
@@ -521,6 +522,7 @@ public class SoapUI {
         menuBar.add(buildCaseMenu());
         menuBar.add(buildStepMenu());
         menuBar.add(buildToolsMenu());
+        menuBar.add(new GitMenu());
         menuBar.add(buildDesktopMenu());
         menuBar.add(buildHelpMenu());
         return menuBar;
@@ -857,6 +859,12 @@ public class SoapUI {
     }
 
     private final class MainFrameWindowListener extends WindowAdapter {
+        @Override
+        public void windowActivated(WindowEvent e) {
+            // the branch may have been changed with another git tool
+            GitWorkspaceSupport.getInstance().refreshBranchLabel();
+        }
+
         @Override
         public void windowClosing(WindowEvent e) {
             if (onExit()) {
@@ -1425,6 +1433,7 @@ public class SoapUI {
                     + "<a href=\"" + SOAPUI_WEBSITE + "\">" + SOAPUI_WEBSITE + "</a> | "
                     + "<a href=\"" + SMARTBEAR_WEBSITE + "\">" + SMARTBEAR_WEBSITE + "</a><br><br>"
                     + "Build Date: " + MoreObjects.firstNonNull(buildInfoProperties.getProperty("build.date"), "UNKNOWN BUILD DATE") + "<br>"
+                    + "This snapshot was created to have GIT integration<br>"
                     + "</font></p>"
                     + "</div></body></html>";
 
@@ -1757,7 +1766,7 @@ public class SoapUI {
                 public void run() {
                     SoapUI.log("Autosaving Workspace");
                     WorkspaceImpl workspaceImplementation = (WorkspaceImpl) SoapUI.getWorkspace();
-                    if (workspaceImplementation != null) {
+                    if (workspaceImplementation != null && !GitWorkspaceSupport.getInstance().isOperationRunning()) {
                         workspaceImplementation.save(false, true);
                     }
                 }

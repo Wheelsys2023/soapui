@@ -49,6 +49,7 @@ import org.apache.xmlbeans.XmlException;
 import org.apache.xmlbeans.XmlOptions;
 
 import javax.swing.ImageIcon;
+import javax.swing.JOptionPane;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -83,6 +84,9 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
     private XmlBeansSettingsImpl settings;
     private StringToStringMap projectOptions;
     private ResolveDialog resolver;
+    private boolean closing;
+    private boolean noToAllUnsaved;
+    private boolean noToAllOverwrite;
 
     public WorkspaceImpl(String path, StringToStringMap projectOptions) throws XmlException, IOException {
         if (projectOptions == null) {
@@ -135,6 +139,7 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
         }
 
         fireWorkspaceSwitched();
+        GitWorkspaceSupport.getInstance().refreshBranchLabel();
     }
 
     public void loadWorkspace(File file) throws XmlException, IOException {
@@ -300,7 +305,53 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
     }
 
     public SaveStatus onClose() {
-        return save(!getSettings().getBoolean(UISettings.AUTO_SAVE_PROJECTS_ON_EXIT));
+        closing = true;
+        noToAllUnsaved = false;
+        noToAllOverwrite = false;
+        try {
+            return save(!getSettings().getBoolean(UISettings.AUTO_SAVE_PROJECTS_ON_EXIT));
+        } finally {
+            closing = false;
+        }
+    }
+
+    /**
+     * @return true to save the new project, false to discard it, null to cancel
+     */
+    private Boolean askToSaveNewProject(Project project) {
+        String question = messages.get("ProjectHasNotBeenSaved.Label", project.getName());
+        String title = messages.get("ProjectHasNotBeenSaved.Title");
+        if (!closing) {
+            return UISupport.confirmOrCancel(question, title);
+        }
+        if (noToAllUnsaved) {
+            return false;
+        }
+        int answer = askOnClose(question, title, "Yes", "No", "No to all", "Cancel");
+        noToAllUnsaved = answer == 2;
+        return answer == 0 ? Boolean.TRUE : answer == 1 || answer == 2 ? Boolean.FALSE : null;
+    }
+
+    /**
+     * Asks whether to overwrite a project file that was modified outside of SoapUI. On exit "No to all" is offered too;
+     * it is kept apart from the answer for new projects, as these would be lost.
+     */
+    public boolean confirmOverwriteModifiedFile(Project project) {
+        String question = "Project file for [" + project.getName() + "] has been modified externally, overwrite?";
+        if (!closing) {
+            return UISupport.confirm(question, "Save Project");
+        }
+        if (noToAllOverwrite) {
+            return false;
+        }
+        int answer = askOnClose(question, "Save Project", "Yes", "No", "No to all");
+        noToAllOverwrite = answer == 2;
+        return answer == 0;
+    }
+
+    private static int askOnClose(String question, String title, String... options) {
+        return JOptionPane.showOptionDialog(UISupport.getMainFrame(), question, title, JOptionPane.DEFAULT_OPTION,
+                JOptionPane.QUESTION_MESSAGE, null, options, options[0]);
     }
 
     public SaveStatus save(boolean workspaceOnly) {
@@ -385,8 +436,7 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
             log.warn(messages.get("ProjectHasRunningTests.Warning", project.getName()));
         } else {
             if (!StringUtils.hasContent(project.getPath())) {
-                Boolean shouldSave = UISupport.confirmOrCancel(messages.get("ProjectHasNotBeenSaved.Label", project.getName()),
-                        messages.get("ProjectHasNotBeenSaved.Title"));
+                Boolean shouldSave = askToSaveNewProject(project);
 
                 if (shouldSave == null) {
                     return SaveStatus.CANCELLED;

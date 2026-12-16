@@ -742,8 +742,7 @@ public class WsdlProject extends AbstractTestPropertyHolderWsdlModelItem<Project
         }
 
         if (projectFileModified(projectFile)) {
-            if (!UISupport.confirm("Project file for [" + getName() + "] has been modified externally, overwrite?",
-                    "Save Project")) {
+            if (!confirmOverwriteModifiedFile()) {
                 return SaveStatus.DONT_SAVE;
             }
         }
@@ -760,6 +759,14 @@ public class WsdlProject extends AbstractTestPropertyHolderWsdlModelItem<Project
         }
 
         return saveStatus;
+    }
+
+    private boolean confirmOverwriteModifiedFile() {
+        if (getWorkspace() instanceof WorkspaceImpl) {
+            return ((WorkspaceImpl) getWorkspace()).confirmOverwriteModifiedFile(this);
+        }
+        return UISupport.confirm("Project file for [" + getName() + "] has been modified externally, overwrite?",
+                "Save Project");
     }
 
     protected boolean shouldCreateBackup(File projectFile) {
