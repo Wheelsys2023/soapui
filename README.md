@@ -57,6 +57,13 @@ Notes:
 * The integration is off for command-line runners (testrunner, mockservicerunner, etc.).
 * To turn it off, start SoapUI with `-Dsoapui.git.disabled=true` (for example by adding it to `JAVA_OPTS` in `bin/soapui.bat` / `bin/soapui.sh`).
 
+**Relative project paths in workspaces**
+
+* Projects in the folder of the workspace file, or below it, are saved with a path relative to that folder (for example `./TeamWorkspace/my-soapui-project.xml`), so a workspace and its projects can be cloned or moved to any folder. Projects elsewhere keep their absolute path.
+* When a workspace is loaded, relative paths (`.\`, `./`, `../` or just a name) start from the folder of the workspace file.
+* Existing workspaces with absolute paths still load. They are converted when they are saved, if the projects are in or below the folder of the workspace file.
+* If *Project Root* is set in the workspace properties, it is used instead, as before.
+
 **Adding several projects at once**
 
 * **Import Project** accepts several files: select them with Ctrl or Shift in the file dialog.

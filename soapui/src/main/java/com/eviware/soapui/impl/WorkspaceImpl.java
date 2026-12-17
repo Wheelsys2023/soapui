@@ -31,6 +31,7 @@ import com.eviware.soapui.model.ModelItem;
 import com.eviware.soapui.model.project.Project;
 import com.eviware.soapui.model.project.ProjectFactoryRegistry;
 import com.eviware.soapui.model.project.SaveStatus;
+import com.eviware.soapui.model.propertyexpansion.PropertyExpander;
 import com.eviware.soapui.model.settings.Settings;
 import com.eviware.soapui.model.support.AbstractModelItem;
 import com.eviware.soapui.model.workspace.Workspace;
@@ -53,6 +54,7 @@ import javax.swing.JOptionPane;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -155,9 +157,7 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
             boolean closeOnStartup = getSettings().getBoolean(UISettings.CLOSE_PROJECTS);
             List<WorkspaceProjectConfig> projects = workspaceConfig.getSoapuiWorkspace().getProjectList();
             for (WorkspaceProjectConfig wsc : projects) {
-                String str = PathUtils.denormalizePath(wsc.getStringValue());
-
-                str = PathUtils.adjustRelativePath(str, getProjectRoot(), this);
+                String str = resolveProjectPath(wsc.getStringValue());
 
                 try {
                     WsdlProject project = (WsdlProject) ProjectFactoryRegistry.getProjectFactory("wsdl").createNew(str,
@@ -192,6 +192,43 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
                 .getSettings());
     }
 
+    /**
+     * @param storedPath the path of a project in the workspace file. A relative path is relative to the Project Root of
+     *                   the workspace if that is set, otherwise to the folder of the workspace file
+     */
+    private String resolveProjectPath(String storedPath) {
+        String projectPath = PathUtils.denormalizePath(storedPath);
+        if (StringUtils.hasContent(getProjectRoot())) {
+            return PathUtils.adjustRelativePath(projectPath, getProjectRoot(), this);
+        }
+        projectPath = PropertyExpander.expandProperties(this, projectPath);
+        if (!PathUtils.isRelativePath(projectPath)) {
+            return projectPath;
+        }
+        return new File(getWorkspaceFolder(), projectPath).toPath().normalize().toString();
+    }
+
+    /**
+     * @return the path to store in the workspace file: relative for projects below the folder of the workspace file, so
+     * that the folder (e.g. a git repository) can be anywhere; unless the workspace has a Project Root of its own
+     */
+    private String createStoredProjectPath(String projectPath) {
+        if (StringUtils.hasContent(getProjectRoot())) {
+            return PathUtils.createRelativePath(projectPath, getProjectRoot(), this);
+        }
+        if (PathUtils.isHttpPath(projectPath) || projectPath.startsWith("file:")) {
+            return projectPath;
+        }
+        // Path knows whether the file system is case-sensitive
+        Path folder = getWorkspaceFolder().toPath().normalize();
+        Path project = new File(projectPath).getAbsoluteFile().toPath().normalize();
+        return project.startsWith(folder) ? "." + File.separator + folder.relativize(project) : projectPath;
+    }
+
+    private File getWorkspaceFolder() {
+        return new File(path).getAbsoluteFile().getParentFile();
+    }
+
     private List<File> getWorkspaceAndProjectFiles(File workspaceFile) {
         List<File> files = new ArrayList<>();
         files.add(workspaceFile);
@@ -200,8 +237,7 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
                 continue;
             }
             try {
-                String str = PathUtils.denormalizePath(wsc.getStringValue());
-                str = PathUtils.adjustRelativePath(str, getProjectRoot(), this);
+                String str = resolveProjectPath(wsc.getStringValue());
                 if (str != null && !str.contains("://")) {
                     files.add(new File(str));
                 }
@@ -410,7 +446,7 @@ public class WorkspaceImpl extends AbstractModelItem implements Workspace {
     private void saveWorkspaceProjectConfig(List<WorkspaceProjectConfig> projects, WsdlProject project) {
         String path = project.getPath();
         if (path != null) {
-            path = PathUtils.createRelativePath(path, getProjectRoot(), this);
+            path = createStoredProjectPath(path);
 
             WorkspaceProjectConfig wpc = WorkspaceProjectConfig.Factory.newInstance();
             wpc.setStringValue(PathUtils.normalizePath(path));
